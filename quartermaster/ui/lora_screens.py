@@ -24,7 +24,7 @@ VIEWS = ("nodes", "chat", "packets")
 VIEW_NAMES = {"nodes": "Nodes", "chat": "Chat", "packets": "Packets"}
 SEND_NAMES = {"longfast": "Meshtastic LongFast", "longturbo": "Meshtastic LongTurbo", "meshcore": "MeshCore Public"}
 SEND_ON = ("Messages go out by radio on public channels that anyone can read, under a name made for this "
-           "Cardputer. Nothing is sent by itself, and a wardrive never sends.")
+           "device. Nothing is sent by itself, and a wardrive never sends.")
 NAME_FIELDS = (("long_name", "Meshtastic name", 39), ("short_name", "Short name", 4),
                ("meshcore_name", "MeshCore name", 31))
 
@@ -63,6 +63,8 @@ def why_quiet(app):
         if getattr(cap, "stick_failed", False) and cap.state == sx1262.ABSENT:
             return "The stick did not answer", "It is not a LoRa stick Quartermaster knows. Plug it in again."
         if cap.state in (sx1262.ABSENT, sx1262.OFF):
+            if not getattr(cap, "cardputer", True):
+                return "No USB LoRa radio", "Connect a supported MeshStick or MeshToad USB radio."
             return "No LoRa cap", "Fit the Cap LoRa-1262 or plug in a LoRa stick to hear mesh nodes."
         return "The %s cannot listen" % ("stick" if stick else "cap"), \
             mesh.WORDS.get(cap.state, mesh.WORDS[mesh.FAILED])
@@ -94,7 +96,8 @@ def value(app):
         return ("Starting", MUTED) if app.wardriving else ("Ready", GOLD)
     if state == sx1262.CHECKING:
         return "Checking", MUTED
-    return ("No cap", MUTED) if state in (sx1262.ABSENT, sx1262.OFF) else ("Unavailable", AMBER)
+    missing = "No cap" if getattr(app.cap, "cardputer", True) else "No USB radio"
+    return (missing, MUTED) if state in (sx1262.ABSENT, sx1262.OFF) else ("Unavailable", AMBER)
 
 
 def sent_words(feed, said, now):

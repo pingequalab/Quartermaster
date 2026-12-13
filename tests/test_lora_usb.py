@@ -589,6 +589,55 @@ def test_a_diy_pi_never_uses_a_stick_as_it_has_no_lora_at_all():
     assert either.look_again() is False and StickRadio.made == []
 
 
+def test_usb_only_host_detects_unplugs_and_recovers_without_cap_gpio():
+    cap = sx1262.Cap(cardputer=False)
+    sticks = [MESHSTICK]
+    either = radios.Lora(cap, find=lambda: list(sticks), radio_class=StickRadio, usb_supported=True)
+    cap.radio = lambda: pytest.fail("USB-only host tried Cardputer GPIO")
+    either.start()
+    either.wait(1)
+    assert not either.cardputer and either.found and either.kind == "stick"
+    radio = either.radio()
+    radio.open(US[0])
+    radio.close()
+    sticks.clear()
+    absent = either.radio()
+    with pytest.raises(sx1262.RadioError, match=sx1262.ABSENT):
+        absent.open(US[0])
+    absent.close()
+    sticks.append(MESHSTICK)
+    radio = either.radio()
+    radio.open(US[0])
+    radio.close()
+    assert either.found
+
+
+def test_usb_only_host_can_start_empty_and_find_a_later_stick():
+    cap = sx1262.Cap(cardputer=False)
+    sticks = []
+    clock = [0]
+    either = radios.Lora(cap, find=lambda: list(sticks), radio_class=StickRadio,
+                         clock=lambda: clock[0], usb_supported=True)
+    either.start()
+    assert not either.found and either.label == "USB LoRa"
+    sticks.append(MESHSTICK)
+    clock[0] = 3
+    assert either.look_again()
+    either.wait(1)
+    assert either.found and either.label == "MeshStick"
+
+
+def test_usb_only_host_ignores_imported_top_port_configuration():
+    from quartermaster.lora.topusb import TopUsb
+    cap = sx1262.Cap(cardputer=False)
+    cap.radio = lambda: pytest.fail("USB-only host probed Cardputer GPIO")
+    port = TopUsb(cap, switch=lambda _: pytest.fail("USB-only host switched Cardputer pins"))
+    port.set(True)
+    port.wait(1)
+    port.sync()
+    assert not port.on and port._probe is None
+
+
 # What the review of the first version found.
 
 def test_an_unknown_ch341_is_read_before_it_is_reset_and_left_alone_when_it_is_no_radio(monkeypatch, tmp_path):

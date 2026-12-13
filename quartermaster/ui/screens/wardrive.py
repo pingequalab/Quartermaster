@@ -33,7 +33,7 @@ def radio_name(app):
 
 
 def gps_help(app):
-    if app.square:
+    if app.square or not getattr(getattr(app, "cap", None), "cardputer", True):
         return "Plug in a USB GPS or connect a receiver through gpsd."
     return "Plug in a USB GPS, the LoRa cap or a Grove GPS."
 

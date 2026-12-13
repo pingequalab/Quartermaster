@@ -24,7 +24,7 @@ ROW = 27
 
 def entries(app):
     """The entries this device can use. The LoRa cap only fits the Cardputer."""
-    fits = getattr(app.cap, "cardputer", not app.square)
+    fits = getattr(app.cap, "cardputer", not app.square) or getattr(app.cap, "usb_supported", False)
     return tuple(entry for entry in ENTRIES if entry[0] != "lora" or fits)
 
 

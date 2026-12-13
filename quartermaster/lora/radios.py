@@ -25,10 +25,11 @@ CAP_SETTLE_SECONDS = 15.0       # a cap that dies sooner than this after it open
 
 class Lora:
     _OWN = frozenset(("cap", "_find", "_radio_class", "clock", "stick", "stick_state", "_wanted", "_failed",
-                      "_answered", "_cap_turn", "_cap_misses", "_cap_since", "_cap_counted", "_opened", "_last_stick", "_deferred", "_scanned", "_looked", "_thread", "_lock"))
+                      "_answered", "_cap_turn", "_cap_misses", "_cap_since", "_cap_counted", "_opened", "_last_stick", "_deferred", "_scanned", "_looked", "_thread", "_lock", "usb_supported"))
 
-    def __init__(self, cap, find=None, radio_class=None, clock=time.monotonic):
+    def __init__(self, cap, find=None, radio_class=None, clock=time.monotonic, *, usb_supported=None):
         self.cap = cap
+        self.usb_supported = bool(usb_supported)
         self._find = find or usbstick.find
         self._radio_class = radio_class or usbstick.UsbRadio
         self.clock = clock
@@ -68,7 +69,7 @@ class Lora:
     def _scan(self, force=True):
         """The stick plugged in now, from sysfs, read at most every SCAN_SECONDS unless forced. The first one that has
         not failed is the one used. Another stick, or the same one plugged in again, is looked at afresh."""
-        if not getattr(self.cap, "cardputer", True):
+        if not self.cardputer and not self.usb_supported:
             self.stick = None
             return None
         now = self.clock()
@@ -115,7 +116,9 @@ class Lora:
 
     @property
     def label(self):
-        return usbstick.label(self.stick or self._last_stick) if self.kind == "stick" else "LoRa cap"
+        if self.kind == "stick":
+            return usbstick.label(self.stick or self._last_stick)
+        return "LoRa cap" if self.cardputer else "USB LoRa"
 
     @property
     def cardputer(self):
@@ -251,6 +254,10 @@ class Lora:
                 self._cap_misses += 1
             if self._cap_misses >= 2:
                 self._cap_turn = False
+        if not self.cardputer and self.usb_supported:
+            # A USB-only host must never fall back to Cardputer GPIO/SPI, including
+            # between an unplug and the listener's next recovery attempt.
+            return self._watched(self._radio_class(stick), stick) if self._usable(stick) else _AbsentRadio()
         if not self._usable(stick) or self._cap_turn:
             return self._watched(self.cap.radio(), None)
         return self._watched(self._radio_class(stick), stick)
@@ -314,3 +321,11 @@ class Lora:
             return opened
         radio.open = open_and_tell
         return radio
+
+
+class _AbsentRadio:
+    def open(self, *args, **kwargs):
+        raise sx1262.RadioError(sx1262.ABSENT)
+
+    def close(self):
+        pass
