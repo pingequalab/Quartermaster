@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.10~rc1
+
+- **Hardware navigation.** Keep the final hardware items within a full page when moving the selection down. The selected card remains highlighted, and the view clamps safely after devices are unplugged. DIY hardware navigation keeps its existing layout.
+- **Aircraft startup recovery.** Unwind failed reader-thread creation for HackRF and RTL in both Wardrive and the aircraft viewer. Retain ownership while a child or reader is still stopping, retry after cleanup, and preserve accepted final aircraft records.
+- **HackRF host check.** Add **Radio > HackRF** and a local command-line readiness report. They check receiver identity, device-node permissions, Quartermaster's reservation and the decoder's supported input/output options. The checks run on demand and do not open a receiver or perform RF measurements. Matching Pro host tools, device firmware, reception and concurrent radio performance still need verification.
+- **Recon session isolation.** Bind Bluetooth and housekeeping workers to their recording session. A scan returning after a timed-out stop cannot write into a new session or continue as a second worker. If a Bluetooth call is still finishing, Recon stays Stopping and retains radio ownership until that worker releases discovery. Normal polling periods and accepted observations are preserved.
+- **Upload wakeup.** Preserve a manual Upload request that arrives while the worker clears its wake event. Accepted server jobs continue to be polled through their saved receipt instead of being reposted.
+- **Wi-Fi errors.** Classify busy and permission failures from complete tool output while keeping the displayed message short. The existing automatic scan path, channel plans, monitor setting, Scout and GPS configuration remain unchanged.
+
+This is a test candidate. The stable store release remains 1.5.9. Hardware acceptance is separate from automated validation.
+
 ## 1.5.9
 
 - **Separate interface language packs.** Add an English-default language selector with independent Simplified Chinese, Traditional Chinese (Taiwan), Traditional Chinese (Hong Kong), Arabic, French, Spanish, German, Polish, Hindi, Bengali, Persian and Italian catalogs. Translate core screens, Stats, shared Waveshare controls and the Scout, node, Recon, aircraft, spectrum, radio checks, listening and LoRa interfaces. Known application statuses are translated at the display boundary; received names, identifiers, recordings and external tool errors remain unchanged. Translations remain previews pending fluent-speaker and physical-display acceptance.

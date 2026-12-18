@@ -1,7 +1,7 @@
 # Quartermaster user guide
 
-This guide covers Quartermaster 1.5.9 on the M5Stack CardputerZero and the shared application features. Interface translations and the native HackRF receiver are optional previews with their own acceptance limits.
-It includes upload recovery, Scout recovery and optional radio-assignment fixes. Saved settings are retained, and USB monitor mode remains Off by default.
+This guide covers Quartermaster 1.5.10~rc1 on the M5Stack CardputerZero and the shared application features. This is a local test candidate; stable download instructions still point to 1.5.9. Interface translations and the native HackRF receiver are optional previews with their own acceptance limits.
+It includes upload recovery, Scout recovery, Hardware navigation and aircraft startup fixes. Saved settings are retained, and USB monitor mode remains Off by default. The [HackRF host-tools guide](hackrf-host-tools.md) covers the optional One and Pro setup separately.
 Its screenshots use rendered sample data. The installation pages link to the platform-specific downloads.
 CardputerZero and Waveshare DIY have separate packages and downloads. The DIY images remain marked
 **Pre-release** while physical image acceptance continues. Scout Cap support is experimental and specific to CardputerZero.

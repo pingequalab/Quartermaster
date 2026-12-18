@@ -1006,6 +1006,7 @@ class Uploader:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._manual = False
+        self._wake_lock = threading.Lock()
         self._thread = None
         self._pass = threading.Lock()
         self._with_rows = set()
@@ -1028,8 +1029,9 @@ class Uploader:
             self._thread.join(timeout=3)
 
     def kick(self, manual=False):
-        self._manual = self._manual or manual
-        self._wake.set()
+        with self._wake_lock:
+            self._manual = self._manual or manual
+            self._wake.set()
 
     def send_again(self, name=None):
         self.ledger.reopen(name)
@@ -1046,8 +1048,11 @@ class Uploader:
             self._wake.wait(delay)
             if self._stop.is_set():
                 return
-            manual, self._manual = self._manual, False
-            self._wake.clear()
+            # Consume the request and wakeup together. A click arriving here must
+            # either join this pass or wake the next one, even with Auto off.
+            with self._wake_lock:
+                manual, self._manual = self._manual, False
+                self._wake.clear()
             if manual:
                 self._job_polls.clear()
             pending_only = not manual and not self.cfg.get("auto_upload", True)

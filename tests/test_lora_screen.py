@@ -226,9 +226,10 @@ def test_during_a_wardrive_in_a_country_without_a_band_radio_says_so(tmp_path):
 
 def test_a_square_hat_has_no_lora_entry(tmp_path):
     app = mesh_app(tmp_path)
-    assert [entry[0] for entry in radio_screens.entries(app)] == ["aircraft", "lora", "listen", "stick", "spectrum"]
+    assert [entry[0] for entry in radio_screens.entries(app)] == ["aircraft", "lora", "listen", "stick", "spectrum",
+                                                              "hackrf"]
     app.cap.cardputer = False
-    assert [entry[0] for entry in radio_screens.entries(app)] == ["aircraft", "listen", "stick", "spectrum"]
+    assert [entry[0] for entry in radio_screens.entries(app)] == ["aircraft", "listen", "stick", "spectrum", "hackrf"]
 
 
 def test_a_feed_that_fails_never_stops_the_listener_and_the_feed_keeps_only_the_last_packets(tmp_path):

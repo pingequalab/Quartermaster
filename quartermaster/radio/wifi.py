@@ -404,10 +404,13 @@ class AdapterScanner:
             if result.returncode == 0:
                 self.direct, self.method, text = True, "iw", result.stdout
             else:
-                self._direct_error = ((result.stderr or "").strip() or "direct scan failed").splitlines()[-1][:80]
-                if "not permitted" in self._direct_error.lower() or "(-1)" in self._direct_error:
+                error = result.stderr or ""
+                self._direct_error = (error.strip() or "direct scan failed").splitlines()[-1][:80]
+                # Keep the display concise without losing an earlier diagnostic
+                # that decides whether future sweeps may use a direct trigger.
+                if "not permitted" in error.lower() or "(-1)" in error:
                     self.direct = False
-                elif "busy" not in self._direct_error.lower() and self.direct is None:
+                elif "busy" not in error.lower() and self.direct is None:
                     self.direct = False
         if text is None:
             if freqs is not None:

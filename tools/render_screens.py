@@ -224,6 +224,17 @@ def spectrum_pages(app, shot):
     screen.job.out = "2026-12-13,12:00:00,910000000,911000000,250000,20,-72.2,-45.1,-68.4,-70.0\n"
     shot("spectrum-results")
     app.pop()
+    from quartermaster.ui.hackrf_screens import HackRFCheck
+    check = HackRFCheck()
+    app.push(check)
+    shot("hackrf-check")
+    check.result = {"ready": True, "device": {"serial": "0123456789abcdef" * 2}, "spectrum": True,
+                    "checks": [{"name": "Receiver", "ok": True, "detail": "HackRF Pro"},
+                               {"name": "USB", "ok": True, "detail": "OK"},
+                               {"name": "Status", "ok": True, "detail": "Quartermaster reservation available"},
+                               {"name": "Software", "ok": True, "detail": "dump1090-fa 11.1"}]}
+    shot("hackrf-check-results")
+    app.pop()
 
 
 def lora_pages(app, shot):

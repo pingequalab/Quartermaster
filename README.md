@@ -45,7 +45,7 @@ Plug in your radios and a GPS, press one key, and drive. Quartermaster finds you
 
 ## Which Quartermaster do I need?
 
-This page is for Quartermaster 1.5.9. Interface language packs and native HackRF reception are available as optional previews; English and the default receiver path remain unchanged.
+This page is for Quartermaster 1.5.10~rc1. This is a **local test preview** with Hardware navigation, aircraft cleanup, Recon session and upload fixes. Interface language packs and native HackRF reception remain optional previews; English and the default receiver path remain unchanged.
 
 Version 1.5.9 restores automatic Wi-Fi band scanning and removes per-adapter band selection.
 USB monitor mode stays Off by default, and upgrades preserve saved settings.
@@ -143,6 +143,8 @@ Most of this page is the same for both versions. Where it says "the Cardputer", 
 ## User guide
 
 New to Quartermaster? The [user guide](docs/guide/README.md) explains everything step by step, in plain words:
+
+- [Optional HackRF One and Pro host tools](docs/guide/hackrf-host-tools.md)
 
 - [Install and update](docs/guide/install.md) · [First start and the GPS](docs/guide/first-start.md) · [The wardrive screen and keys](docs/guide/wardrive.md) · [Settings](docs/guide/settings.md)
 - [Languages](docs/guide/languages.md): separate regional packs, English fallback and translation review.
@@ -791,7 +793,8 @@ With an RTL-SDR stick (RTL2832U) on USB, Quartermaster also logs the aircraft ar
 Quartermaster offers **Settings > Aircraft source > HackRF (experimental)** for compatible HackRF
 and PortaPack HRF-mode receivers. It requires optional `hackrf_transfer` and FlightAware `dump1090-fa` tools and
 adds CPU/USB load. Existing RTL/system reception remains the default. See the
-[HackRF setup and limits](docs/guide/aircraft-and-lora.md#hackrf-and-portapack-hrf-mode-experimental).
+[HackRF setup and limits](docs/guide/aircraft-and-lora.md#hackrf-and-portapack-hrf-mode-experimental), including
+the [optional HackRF One and Pro host tools](docs/guide/hackrf-host-tools.md).
 
 1. Nothing to install: the radio tools, rtl-sdr, come with Quartermaster. They add no service, so nothing runs until a wardrive listens, you open the aircraft viewer, you listen in **Radio > Listen** or you check the stick in **Radio > Stick**.
 2. Restart the Cardputer once after the first install. This keeps the TV driver off the stick and gives you access to it. A ready Pi image needs no restart for this.
