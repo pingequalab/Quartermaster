@@ -708,7 +708,7 @@ def test_wardrive_without_gps_says_why_nothing_is_logged(tmp_path, drawn):
     text = screen_text(app, drawn)
     assert "On USB but not starting" in text and "CP210x USB GPS found" in text and "wlan1" in text
     press(app, "DOWN", "DOWN", "DOWN")
-    assert "hci0" in screen_text(app, drawn) and app.screen.top == 3
+    assert "wlan0" in screen_text(app, drawn) and app.screen.top == 3
     assert app.screen.cards(app)[app.screen.top]["radio"]["interface"] == "wlan0"
     press(app, "ENTER")
     assert isinstance(app.screen, screens.Hardware) and app.screen.top == 3
@@ -1771,7 +1771,9 @@ def test_flashing_waits_until_no_wardrive_or_recon_runs_and_says_why(tmp_path, d
 def test_the_hardware_and_wardrive_screens_show_the_nodes(tmp_path, drawn, ports_let_go):
     app, rig = node_app(tmp_path, configured=(ONE, THREE))
     assert "4 radios" in screen_text(app, drawn)
-    press(app, "H", "DOWN", "DOWN", "DOWN")
+    press(app, "H")
+    found = next(i for i, card in enumerate(app.screen.cards(app)) if card["tag"] == "NEW")
+    press(app, *["DOWN"] * found)
     text = screen_text(app, drawn)
     assert "N0  ESP32-C5" in text and "Ready. It scans in the next wardrive or Recon." in text
     assert "N1  ESP32-C5" in text and "Not plugged in" in text
@@ -2340,7 +2342,9 @@ def test_wireless_nodes_show_on_the_hardware_screen_and_say_when_the_hub_is_unpl
     rig.settle(2)
     rig.manager.admit(AIR1, "Bow")
     rig.settle(3)
-    press(app, "H", "DOWN", "DOWN")
+    press(app, "H")
+    wireless = next(i for i, card in enumerate(app.screen.cards(app)) if card["title"] == "Bow  wireless")
+    press(app, *["DOWN"] * wireless)
     text = screen_text(app, drawn)
     assert "Bow  wireless" in text and "-52 dBm" in text and "heard" in text and "AIR" not in text.split("\n")
     assert "Hub for 1 wireless node. It does not scan." in text and "HUB" in text

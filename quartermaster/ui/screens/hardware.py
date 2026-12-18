@@ -20,7 +20,9 @@ class Hardware(Screen):
     VISIBLE = 5
 
     def __init__(self):
+        # top remains the selected card for the one-card DIY display and its controls.
         self.top = 0
+        self.offset = 0
 
     def selectable_radio(self, app):
         """Hardware shows Wi-Fi capabilities without opening a band assignment picker."""
@@ -427,10 +429,15 @@ class Hardware(Screen):
     def render(self, c, app):
         cards = self.cards(app)
         self.top = max(0, min(self.top, len(cards) - 1))
-        for i, card in enumerate(cards[self.top:self.top + self.VISIBLE]):
+        self.offset = max(0, min(self.offset, max(0, len(cards) - self.VISIBLE)))
+        if self.top < self.offset:
+            self.offset = self.top
+        elif self.top >= self.offset + self.VISIBLE:
+            self.offset = self.top - self.VISIBLE + 1
+        for i, card in enumerate(cards[self.offset:self.offset + self.VISIBLE]):
             y = TOP - 2 + i * 27
             c.rect((4, y, W - 9, y + 25), fill=SURFACE,
-                   outline=GOLD if i == 0 and card.get("radio") else card.get("edge"), radius=5)
+                   outline=GOLD if self.offset + i == self.top else card.get("edge"), radius=5)
             c.tag(8, y + 2, card["tag"], card["color"], 25)
             title = card["title"]
             if c.text_width(title, font("bold", 10)) > W - 52:
@@ -449,7 +456,7 @@ class Hardware(Screen):
             span = CONTENT_BOTTOM - 2 - TOP
             height = max(8, span * self.VISIBLE // len(cards))
             c.rect((W - 4, TOP, W - 3, CONTENT_BOTTOM - 2), fill=LINE)
-            y = TOP + (span - height) * self.top // max(1, len(cards) - 1)
+            y = TOP + (span - height) * self.offset // (len(cards) - self.VISIBLE)
             c.rect((W - 5, y, W - 2, y + height), fill=MUTED, radius=1)
 
     def handle(self, key, app):
