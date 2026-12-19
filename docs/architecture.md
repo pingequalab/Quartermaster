@@ -51,9 +51,20 @@ flowchart LR
 | `quartermaster` | The CardputerZero launcher, or `quartermaster@<user>.service` on a DIY Pi | The app: UI, scanning, logging, uploads |
 | Radio helper (`packaging/radiod.py`) | systemd socket activation, as a dynamic user | The only privileged code: monitor interfaces, direct scans, radio tuning and the 6 GHz node modes. Whatever a connection changed is put back when it closes, so an app crash never leaves an adapter in monitor mode |
 | Deep scan frame reader (`radio.monitor.run`) | `multiprocessing` with the `spawn` context | Parsing 802.11 frames is CPU-bound; a process of its own keeps the screen and the managed scans smooth |
+| USB connection worker (`radio.autoconnect`) | Wardrive, as the app user | Temporarily pauses NetworkManager device auto-connect on eligible disconnected USB scanners; restores its changes on normal stop or loss of the app's socket. It never changes saved connection profiles or scan requests |
 | `rtl_adsb`, `rtl_test`, `rtl_fm`, `aplay`, `pw-play` | The app | Existing tools are used for the RTL-SDR and the sound card, so neither runs inside Python. One program at a time reads the stick |
 
 ## Threads inside the app
+
+The USB connection coordinator only queues adapter snapshots from Wardrive. Its worker verifies USB
+identity, NetworkManager's unique bus owner and device object, disconnected state and IPv4/IPv6 default
+routes before reserving an adapter. It leaves built-in, connected and routed interfaces alone. A private
+per-user journal records a change before it is attempted. Recovery checks the boot and device identities
+before restoring it. The worker uses existing authorization and fails without preventing scans if control
+is unavailable. Restoration has an explicit result; a pending record is not treated as a successful restore.
+The control is NetworkManager's device-level
+[`Autoconnect` property](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.Device.html#gdbus-property-org-freedesktop-NetworkManager-Device.Autoconnect),
+which is separate from a saved connection profile's `connection.autoconnect` setting.
 
 The main thread owns the screen and the keyboard. Everything that waits on a radio, a file or the network has its
 own daemon thread. Results reach the UI through state the screens read each frame, or through `App.call_soon`, which

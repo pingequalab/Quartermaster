@@ -19,7 +19,7 @@ from quartermaster.logbook.positions import FixIndex
 from quartermaster.logbook.timed_position import TimedPositions, timed
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.lora import mesh, sx1262
-from quartermaster.radio import deepscan
+from quartermaster.radio import autoconnect, deepscan
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
 from quartermaster.system import faults, hardware, ownership, performance, powerguard, radio_choices
@@ -302,6 +302,10 @@ class Wardrive:
         self._own_ble = ble is None
         self.fleet_class = fleet
         self.fleet = None
+        self._usb_connections = None
+        self._usb_closed_connections = None
+        self._usb_connection_errors = {}
+        self._usb_connection_lock = threading.Lock()
         self.receiver = receiver
         self.aircraft = None
         self.aircraft_path = None
@@ -412,8 +416,12 @@ class Wardrive:
         self._scout_positions.clear()
         self.write_fault = ""
         self._stop.clear()
+        with self._usb_connection_lock:
+            self._usb_closed_connections = None
+            self._usb_connection_errors = {}
         self._started, self._stopped = None, None
         self.waiting, self._waited_at = True, None
+        self._sync_usb_connections(chosen)
         plan = self._guard_on(chosen)
         chosen = self._scanning = self._deep_scan(chosen)
         self.fleet = self.fleet_class(chosen, self._wifi_sink, self.cfg.get("wifi_pause", 0.0))
@@ -943,6 +951,7 @@ class Wardrive:
             try:
                 self.adapters = hardware.wifi_adapters()
                 chosen = self._chosen_adapters()
+                self._sync_usb_connections(chosen)
                 if self.deep is not None:
                     held = list(self.guard.parked) if self.guard is not None else []
                     chosen = self.deep.follow(chosen, self.adapters, self._node_bands(), held=held)
@@ -950,6 +959,44 @@ class Wardrive:
                 self.fleet.refresh(self._unparked(chosen))
             except OSError:
                 pass
+
+    def _sync_usb_connections(self, adapters):
+        """Reserve USB scanners without changing their scan backend, bands, or connection profiles.
+
+        NetworkManager work runs in the guard's independent worker. Housekeeping only queues the desired
+        adapters, so a slow service cannot hold up GPS placement or saving. The guard checks which devices
+        are disconnected and restores each changed device when this wardrive ends.
+        """
+        chosen = [adapter for adapter in adapters if adapter.get("external")]
+        with self._usb_connection_lock:
+            if self._stop.is_set():
+                return
+            if self._usb_connections is None and not chosen:
+                return
+            try:
+                if self._usb_connections is None:
+                    self._usb_connections = autoconnect.Guard()
+                self._usb_connections.sync(chosen)
+                self._usb_connection_errors = {}
+            except Exception:
+                self._usb_connection_errors = {adapter["interface"]: "error" for adapter in chosen}
+                faults.note("Reserving USB Wi-Fi scanners")
+
+    def _close_usb_connections(self):
+        with self._usb_connection_lock:
+            held, self._usb_connections = self._usb_connections, None
+            if held is not None:
+                self._usb_closed_connections = held
+            self._usb_connection_errors = {}
+        if held is not None:
+            _stop_source("Restoring USB Wi-Fi automatic connections", held.close)
+
+    def _usb_connection_status(self):
+        with self._usb_connection_lock:
+            held = self._usb_connections or self._usb_closed_connections
+            if held is None:
+                return dict(self._usb_connection_errors)
+            return dict(held.status, **self._usb_connection_errors)
 
     def _chosen_adapters(self):
         mode = self.cfg.get("wifi_adapters", "all")
@@ -986,6 +1033,7 @@ class Wardrive:
             _stop_source("Stopping Wi-Fi scans", self.fleet.stop)
         if self.deep is not None:
             _stop_deep(self.deep, "Stopping Deep scan")
+        self._close_usb_connections()
         for thread in self._threads:
             if thread.ident is not None:
                 _stop_source("Joining a wardrive worker", thread.join, timeout=5)
@@ -1459,6 +1507,7 @@ class Wardrive:
                        mesh_log=str(self.mesh_path) if self.mesh_path else "",
                        watch=self.watch.status() if self.watch is not None else None,
                        deep=self.deep.status() if self.deep is not None else None,
+                       usb_autoconnect=self._usb_connection_status(),
                        power=self._power_status(),
                        active_nodes=self.active_nodes(),
                        adapters=self.radio_status(), ble_error=self.ble_error, ble_nodes=self._nodes_hear_ble(),

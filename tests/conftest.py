@@ -55,6 +55,23 @@ def no_real_home_wifi(monkeypatch):
     monkeypatch.setattr(homewifi, "builtin_interface", lambda adapters=None: None)
 
 
+@pytest.fixture(autouse=True)
+def no_real_usb_autoconnect(monkeypatch):
+    """Wardrive tests never change the test machine's NetworkManager device permissions."""
+    from quartermaster.radio import autoconnect
+
+    class OfflineGuard:
+        status = {}
+
+        def sync(self, adapters):
+            self.status = {adapter["interface"]: "unavailable" for adapter in adapters}
+
+        def close(self):
+            self.status = {}
+
+    monkeypatch.setattr(autoconnect, "Guard", OfflineGuard)
+
+
 @pytest.fixture
 def no_stray_radios(monkeypatch):
     """For the tests of a tool that keeps the stick: one that fails half-way must not leave its radio running for the

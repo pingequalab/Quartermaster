@@ -69,6 +69,38 @@ radios and the internal internet connection stay protected. See the [monitor gui
 adapters. Leave it on All to retain observations from every band. Disabled or unavailable channels remain
 excluded by the kernel.
 
+## Automatic connections during a wardrive
+
+When Wardrive starts, Quartermaster asks NetworkManager to pause automatic connections on disconnected
+USB Wi-Fi adapters selected for scanning. This keeps a saved network from taking an available scanner
+away from its work. The request runs separately from scanning and takes a short time to apply. An adapter
+already connecting or connected is left alone, as is a device carrying a default internet route. The
+built-in Wi-Fi keeps its normal connection behavior for internet access and uploads.
+
+After **Stop + save**, Stop or Discard, the worker restores the device's previous automatic-connection
+behavior. An adapter that already had automatic connections disabled stays disabled. Saved networks and
+passwords are never edited. This does not force a connection after the drive; NetworkManager decides
+whether an eligible saved network is available. An explicit connection made through the system's Wi-Fi
+controls takes precedence over the temporary block.
+
+This applies to Wardrive, including its initial GPS wait. Recon and the idle app keep their existing
+behavior. Disabled scan adapters are excluded. USB monitor mode remains a separate setting, and normal
+scanning still uses NetworkManager when needed. The connection worker handles up to eight USB adapters;
+additional adapters keep scanning and report this control as unavailable.
+
+Under **Settings > Diagnostics > USB auto-connect**, **Paused** counts adapters with automatic connection
+blocked, **Connected** counts protected connections or connection attempts, and **Waiting** means the
+worker has not finished checking. **Unavailable** means the OS or device could not provide this control;
+scanning continues normally. **Recovery** means restoration is still pending, while **Restored** confirms
+that the worker has restored or released its own temporary change. **Automatic** records an external
+override that the worker respected. These are counts, not a list of saved networks.
+
+The worker uses the app user's existing NetworkManager permission. It does not ask for a password,
+install new permission rules, or change a device's managed state. If the main app exits unexpectedly,
+the separate worker attempts restoration. If the worker itself is forcibly killed or NetworkManager
+cannot be reached, a private recovery record allows a later Wardrive worker to retry for the same
+device and NetworkManager instance. A pending recovery is not confirmation that restoration succeeded.
+
 ## 6 GHz
 
 To scan 6 GHz, look for **6 GHz** in the adapter's supported bands on the Hardware screen. The **MediaTek MT7921AU** and **MT7925U** are examples. A Wi-Fi 6 or Wi-Fi 7 label alone does not specify the bands enabled for that model and country. The CardputerZero's built-in Wi-Fi covers 2.4 GHz.

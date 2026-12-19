@@ -12,6 +12,8 @@ SETTINGS = frozenset(("deep_scan", "deep_scan_all", "deep_scan_plan", "direct_sc
                       "wifi_adapters", "wifi_bands", "ble_adapter", "ble", "log_rows", "gps_max_hdop",
                       "power_guard", "usb_warn_ma"))
 AUDIO_COUNTS = ("pending", "coalesced", "expired", "played", "failures")
+USB_CONNECTION_STATES = ("pending", "held", "already-blocked", "connected", "unmanaged", "unavailable",
+                         "user-override", "error", "restore-pending", "restored")
 
 
 def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
@@ -33,6 +35,16 @@ def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
     if drive is not None:
         found["drive"] = getattr(drive, "performance_status", drive.performance.snapshot)()
         found["recording"] = drive.state == "running"
+        connection_status = getattr(drive, "_usb_connection_status", None)
+        if callable(connection_status):
+            states = connection_status()
+            if isinstance(states, dict) and states:
+                # Export only known state totals, never interface names or recovery identities.
+                counts = dict.fromkeys(USB_CONNECTION_STATES, 0)
+                for state in list(states.values())[:64]:
+                    if isinstance(state, str) and state in counts:
+                        counts[state] += 1
+                found["usb_autoconnect"] = counts
     candidates = [(getattr(source, "state", "") in ("running", "stopping"),
                    getattr(source.deep, "debug_report_at", 0.0), source.deep)
                   for source in (drive, recon) if getattr(getattr(source, "deep", None), "debug", False) is True]

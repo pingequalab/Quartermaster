@@ -363,6 +363,12 @@ The line under the grid tells you about the item you are on. On **Wardrive**, it
 
 ### Stopping a wardrive
 
+During Wardrive, disconnected USB scanners can temporarily pause saved-network auto-connect. Built-in
+Wi-Fi and already connected adapters keep their normal behavior. The previous automatic-connection
+behavior returns when the recording stops. This uses the app user's existing NetworkManager permission;
+an OS that refuses the request keeps scanning normally. See
+[USB automatic connections](guide/wifi-adapters.md#automatic-connections-during-a-wardrive) for status and recovery.
+
 Press **OK** on the wardrive screen. The question "Stop the wardrive?" shows one choice at a time, and a line under the question says what stopping does. Move the joystick left or right to go through the choices, and press **OK** on the one you want.
 
 - **Stop + save** is chosen first, so **OK** again stops the wardrive and saves it. The log is sent to your upload sites. If the GPS never had a fix, this choice is called **Stop**, because nothing was logged.

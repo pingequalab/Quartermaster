@@ -111,6 +111,16 @@ class Diagnostics(Details):
                      ("", ui_message("Queue full counts extra tone requests. Their detections remain logged."), MUTED)]
         if "drive" in found:
             rows += drive_rows(found["drive"], include_monitor="usb_monitor_debug" not in found)
+        if "usb_autoconnect" in found:
+            counts = found["usb_autoconnect"]
+            rows += [("", ui_message("USB auto-connect"), GOLD),
+                     (ui_message("Paused"), str(counts["held"] + counts["already-blocked"])),
+                     (ui_message("Connected"), str(counts["connected"])),
+                     (ui_message("Waiting"), str(counts["pending"])),
+                     (ui_message("Unavailable"), str(counts["unmanaged"] + counts["unavailable"] + counts["error"])),
+                     (ui_message("Recovery"), str(counts["restore-pending"])),
+                     (ui_message("Restored"), str(counts["restored"])),
+                     (ui_message("Automatic"), str(counts["user-override"]))]
         if "usb_monitor_debug" in found:
             rows += monitor_rows(found["usb_monitor_debug"])
         return rows
