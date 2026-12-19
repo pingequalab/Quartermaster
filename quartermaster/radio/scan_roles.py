@@ -7,6 +7,9 @@ from quartermaster.radio import allocation, helper_client, managed_scan
 
 
 class Roles:
+    DISCOVERY_ATTEMPTS = 3
+    DISCOVERY_RETRY = 3.0
+
     def __init__(self, adapters, *, connect=helper_client.connect, proxy=managed_scan.Proxy, clock=time.monotonic,
                  held=lambda iface: False):
         self.adapters = list(adapters)
@@ -18,6 +21,9 @@ class Roles:
         self.blocked = set()
         self.closed = False
         self.checked = False
+        self.discovering = False
+        self.discovery_attempts = 0
+        self.next_discovery = 0.0
         self.reason = "pending"
         self.next_recovery = 0.0
         self.cleanup = None
@@ -36,14 +42,22 @@ class Roles:
             # A failed identity stays blocked for this recording.
             if self.assignment is None and not self.eligible(self.adapters):
                 self.checked = False
+                self.discovery_attempts = 0
+                self.next_discovery = 0.0
                 return list(adapters)
             return [dict(a, scan_plan=self) if a.get("external") is True else a for a in adapters]
 
     def _discover(self):
         with self.lock:
-            if self.checked or self.closed or not self.eligible(self.adapters):
+            if (self.closed or self.discovering or self.assignment is not None or self.proxy is not None or
+                    not self.eligible(self.adapters)):
+                return
+            if self.checked and (self.discovery_attempts >= self.DISCOVERY_ATTEMPTS or
+                                 self.clock() < self.next_discovery):
                 return
             self.checked = True
+            self.discovering = True
+            self.discovery_attempts += 1
             adapters, blocked = list(self.adapters), set(self.blocked)
         client = None
         assignment, reason = None, "helper-unavailable"
@@ -57,11 +71,19 @@ class Roles:
         except (OSError, helper_client.HelperError, ValueError, TypeError):
             pass
         finally:
-            if client is not None:
-                client.close()
-            with self.lock:
-                if not self.closed:
-                    self.assignment, self.reason = assignment, reason
+            try:
+                if client is not None:
+                    client.close()
+            finally:
+                with self.lock:
+                    self.discovering = False
+                    if not self.closed:
+                        self.assignment, self.reason = assignment, reason
+                        # A helper or its inventory can be briefly unavailable
+                        # at startup. Retry only read-only discovery, with a
+                        # bounded budget, while ordinary scanning continues.
+                        # An acquired/declined proposal is never retried here.
+                        self.next_discovery = self.clock() + self.DISCOVERY_RETRY
 
     def _matches(self, adapter):
         return self.assignment is not None and all(adapter.get(k) == self.assignment.get(k)
@@ -147,6 +169,8 @@ class Roles:
                 if (restored and self.proxy is proxy and not self.closed and
                         not any(self._matches(a) for a in self.adapters)):
                     self.assignment, self.proxy, self.checked = None, None, False
+                    self.discovery_attempts = 0
+                    self.next_discovery = 0.0
 
     def close(self):
         with self.lock:

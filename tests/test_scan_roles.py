@@ -108,18 +108,23 @@ def test_failed_restricted_scan_stays_pending_until_restoration_then_full_band()
 
 def test_helper_discovery_does_not_block_hotplug_or_the_other_scanner():
     entered, release = threading.Event(), threading.Event()
+    now, calls = [0.0], []
 
     def connect():
+        calls.append(now[0])
         entered.set()
         assert release.wait(2)
         return Helper(), "ready", ""
 
-    plan = scan_roles.Roles([INTERNAL, USB, OTHER], connect=connect, proxy=Proxy, held=lambda iface: True)
+    plan = scan_roles.Roles([INTERNAL, USB, OTHER], connect=connect, proxy=Proxy, held=lambda iface: True,
+                            clock=lambda: now[0])
     thread = threading.Thread(target=plan.prepare, args=(USB, threading.Event()))
     thread.start()
     assert entered.wait(1)
+    now[0] = 100.0
     plan.attach([INTERNAL, USB, OTHER])
     assert plan.prepare(OTHER, threading.Event()) is OTHER
+    assert calls == [0.0], "a slow in-flight discovery must not create a concurrent retry"
     release.set()
     thread.join(2)
     assert not thread.is_alive()
@@ -168,3 +173,76 @@ def test_an_ordinary_scan_error_before_lease_does_not_trigger_managed_recovery()
     assert plan.prepare(USB, threading.Event()) is USB
     plan.failed(USB, RuntimeError("ordinary scan busy"))
     assert plan.proxy.calls == [] and not plan.blocked
+
+
+def test_transient_startup_discovery_failure_retries_after_backoff_without_stopping_other_scans():
+    now, calls = [0.0], []
+
+    def connect():
+        calls.append(now[0])
+        return (None, "error", "") if len(calls) == 1 else (Helper(), "ready", "")
+
+    plan = scan_roles.Roles([INTERNAL, USB, OTHER], connect=connect, proxy=Proxy,
+                            held=lambda _: True, clock=lambda: now[0])
+    halt = threading.Event()
+    assert plan.prepare(USB, halt) is USB
+    assert plan.status["state"] == "helper-unavailable" and plan.proxy is None
+    for tick in (0.0, 1.0, 2.99):
+        now[0] = tick
+        assert plan.prepare(OTHER, halt) is OTHER
+        assert plan.prepare(USB, halt) is USB
+    assert calls == [0.0]
+    now[0] = 3.0
+    assert plan.prepare(USB, halt)["scan_policy"] == "auto-highband"
+    assert calls == [0.0, 3.0] and plan.proxy.calls == ["open"]
+
+
+def test_incomplete_startup_inventory_can_be_rechecked_before_any_lease():
+    now, calls = [0.0], []
+
+    class WarmingHelper(Helper):
+        def request(self, command, **args):
+            calls.append(now[0])
+            return {"adapters": []} if len(calls) == 1 else super().request(command, **args)
+
+    plan = scan_roles.Roles([INTERNAL, USB], connect=lambda: (WarmingHelper(), "ready", ""),
+                            proxy=Proxy, held=lambda _: True, clock=lambda: now[0])
+    assert plan.prepare(USB, threading.Event()) is USB
+    assert plan.status["state"] == "all-bands" and plan.proxy is None
+    now[0] = 3.0
+    assert plan.prepare(USB, threading.Event())["scan_policy"] == "auto-highband"
+    assert calls == [0.0, 3.0]
+
+
+def test_read_only_discovery_retry_budget_is_bounded_for_an_entire_eligible_period():
+    now, calls = [0.0], []
+
+    def connect():
+        calls.append(now[0])
+        return None, "missing", ""
+
+    plan = scan_roles.Roles([INTERNAL, USB], connect=connect, clock=lambda: now[0])
+    for tick in (0.0, 3.0, 6.0, 30.0, 300.0):
+        now[0] = tick
+        assert plan.prepare(USB, threading.Event()) is USB
+    assert calls == [0.0, 3.0, 6.0] and plan.proxy is None
+    assert plan.status["state"] == "helper-unavailable"
+
+
+def test_failed_acquired_role_never_spends_the_discovery_retry_budget_again():
+    now, calls = [0.0], []
+
+    def connect():
+        calls.append(now[0])
+        return Helper(), "ready", ""
+
+    plan = scan_roles.Roles([INTERNAL, USB, OTHER], connect=connect, proxy=Proxy,
+                            held=lambda _: True, clock=lambda: now[0])
+    selected = plan.prepare(USB, threading.Event())
+    plan.failed(selected, RuntimeError("scan failed"))
+    for tick in (3.0, 6.0, 300.0):
+        now[0] = tick
+        assert plan.prepare(USB, threading.Event()) is USB
+        assert plan.prepare(OTHER, threading.Event()) is OTHER
+    assert calls == [0.0] and USB["radio_id"] in plan.blocked
+    assert plan.proxy.calls.count("open") == 1
