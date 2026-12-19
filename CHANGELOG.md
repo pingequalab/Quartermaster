@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.10~rc2
+
+- **Scout GPIO writes.** Use the existing nonblocking UART descriptor for paced request bursts, avoiding repeated serial configuration checks and waits after successful writes. Retain the original request deadline and stop on partial, uncertain or late writes without replaying acknowledgements. Write failures include bounded byte-count and timing diagnostics.
+- **Scout connection status.** Show **Connection interrupted** after a Scout transport failure instead of describing the cap as unplugged. Keep clean disconnections separate and preserve already accepted observations when a link fails.
+- **Compatibility.** Preserve saved settings, automatic Wi-Fi scanning, Monitor mode selection, node firmware and GPS configuration. The GPIO writer change is limited to the CardputerZero Scout path. Long-duration mixed-adapter hardware acceptance remains required.
+
+This is a local test candidate. The stable store release remains 1.5.9.
+
 ## 1.5.10~rc1
 
 - **Hardware navigation.** Keep the final hardware items within a full page when moving the selection down. The selected card remains highlighted, and the view clamps safely after devices are unplugged. DIY hardware navigation keeps its existing layout.

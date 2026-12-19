@@ -41,7 +41,7 @@ What the Hardware screen says about the stick:
 
 ## HackRF and PortaPack HRF mode (experimental)
 
-The 1.5.10~rc1 test candidate also has **Radio > HackRF > Check**. Opening the page does nothing until
+The 1.5.10~rc2 test candidate also has **Radio > HackRF > Check**. Opening the page does nothing until
 Check is selected. It checks the selected serial, current user's USB-node permissions, the cooperative
 Quartermaster reservation, and bounded help/version responses from the host tools. A free reservation
 does not prove that another program has released USB. A successful check is not a reception test or

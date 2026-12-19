@@ -45,7 +45,7 @@ Plug in your radios and a GPS, press one key, and drive. Quartermaster finds you
 
 ## Which Quartermaster do I need?
 
-This page is for Quartermaster 1.5.10~rc1. This is a **local test preview** with Hardware navigation, aircraft cleanup, Recon session and upload fixes. Interface language packs and native HackRF reception remain optional previews; English and the default receiver path remain unchanged.
+This page is for Quartermaster 1.5.10~rc2. This is a **local test preview** with Scout write handling, Hardware navigation, aircraft cleanup, Recon session and upload fixes. Interface language packs and native HackRF reception remain optional previews; English and the default receiver path remain unchanged.
 
 Version 1.5.9 restores automatic Wi-Fi band scanning and removes per-adapter band selection.
 USB monitor mode stays Off by default, and upgrades preserve saved settings.

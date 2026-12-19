@@ -218,6 +218,10 @@ node restart, rather than claiming an uncertain observation time is precise.
 
 ## If the link is interrupted
 
+The My nodes and Hardware screens show **Connection interrupted** after a Scout transport failure.
+This status reports a failed exchange; it does not establish that the cap was physically removed.
+GPS uses its separate connection and can keep its fix while the C5 link is interrupted.
+
 Stop and save the active recording before changing connections. Record the application/Scout versions, role,
 GPS state, last verified link counters and the bounded transport error. Do not post API keys, wireless names,
 device addresses or location-bearing captures when reporting a transport fault.
