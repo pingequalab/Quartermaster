@@ -63,6 +63,8 @@ def test_the_helper_service_runs_unprivileged_with_only_the_network_rights_it_ne
     service = settings(unit("quartermaster-radio.service"))
     assert not runs_as_root(unit("quartermaster-radio.service"))
     assert service["DynamicUser"] == ["yes"] and service["User"] not in (["root"], ["0"])
+    assert service["User"] == ["quartermaster-radio-helper"]
+    assert service["Group"] == ["quartermaster-radio-helper"]
     assert service["AmbientCapabilities"] == ["CAP_NET_ADMIN CAP_NET_RAW"]
     assert service["CapabilityBoundingSet"] == ["CAP_NET_ADMIN CAP_NET_RAW"]
     for key in ("NoNewPrivileges", "ProtectHome", "PrivateDevices", "ProtectKernelTunables", "ProtectKernelModules",
@@ -164,6 +166,7 @@ def test_the_package_passes_the_store_checks(tmp_path):
                             text=True, check=True).stdout
     assert "Version: 1.5.10" in fields.splitlines() and "Architecture: all" in fields.splitlines()
     depends = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Depends"], text=True)
+    assert "adduser" in depends.strip().split(", ")
     for package in ("firmware-realtek", "firmware-mediatek", "firmware-atheros"):
         assert package + " | gh0st-wifi" in depends.strip().split(", ")
     assert not any(pkg in depends for pkg in ("luma.lcd", "gpiozero", "rpi-lgpio", "rpi.gpio"))
