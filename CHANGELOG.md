@@ -1,12 +1,25 @@
 # Changelog
 
+## 1.5.10
+
+- **Scout GPIO writes.** Send paced request bursts through the verified nonblocking UART descriptor, avoiding repeated serial configuration checks and waits after successful writes. Keep the original transaction deadline and stop on partial, uncertain or late writes without replaying acknowledgements. Write failures report bounded byte-count and timing diagnostics. This is a CardputerZero host update; the Scout image, GPS connection and baud rates are unchanged.
+- **Scout connection status.** Show **Connection interrupted** after a transport failure instead of describing the cap as unplugged. Keep clean disconnections separate and preserve observations accepted before the failure. Recovery remains an explicit action after saving the recording.
+- **Hardware navigation.** Keep the final hardware items within a full page when moving the selection down. The selected card stays highlighted, and the view clamps after devices are unplugged. DIY hardware navigation retains its existing layout.
+- **Aircraft startup recovery.** Clean up failed reader-thread creation for HackRF and RTL in Wardrive and the aircraft viewer. Retain receiver ownership while a child or reader is stopping, retry after cleanup, and preserve accepted final aircraft records.
+- **HackRF host check.** Add **Radio > HackRF > Check** and a command-line readiness report for receiver identity, USB-node permissions, Quartermaster's reservation and supported decoder options. These checks run on demand and do not open a receiver. They do not establish RF reception or confirm matching HackRF Pro firmware and host tools.
+- **Recon session isolation.** Keep Bluetooth and housekeeping workers bound to their original session. A late result after a timed-out stop cannot enter a new session or continue as a second worker. Recon retains radio ownership until a finishing Bluetooth worker releases discovery, with existing polling periods and accepted observations preserved.
+- **Upload wakeup.** Retain a manual Upload request that arrives while the worker clears its wake event. Accepted server jobs continue through their saved receipt instead of being reposted.
+- **Wi-Fi diagnostics and compatibility.** Classify busy and permission failures from complete tool output while keeping the displayed message short. Ordinary automatic scanning and channel policies are retained. Manual per-adapter band selection remains removed; USB monitor mode remains selectable and Off by default. Saved monitor choices, Bluetooth selection, node settings, GPS setup and recordings are preserved.
+
+Pre-release validation included software checks and a short CardputerZero recording with Scout, GPS and two USB Wi-Fi adapters. It does not establish a cure for every multi-hour Scout interruption or a network-count improvement. Longer mixed-adapter runs remain necessary. Scout GPIO, native HackRF reception, translation packs and DIY images retain their documented experimental or preview limits; this update does not expand their hardware acceptance.
+
 ## 1.5.10~rc2
 
 - **Scout GPIO writes.** Use the existing nonblocking UART descriptor for paced request bursts, avoiding repeated serial configuration checks and waits after successful writes. Retain the original request deadline and stop on partial, uncertain or late writes without replaying acknowledgements. Write failures include bounded byte-count and timing diagnostics.
 - **Scout connection status.** Show **Connection interrupted** after a Scout transport failure instead of describing the cap as unplugged. Keep clean disconnections separate and preserve already accepted observations when a link fails.
 - **Compatibility.** Preserve saved settings, automatic Wi-Fi scanning, Monitor mode selection, node firmware and GPS configuration. The GPIO writer change is limited to the CardputerZero Scout path. Long-duration mixed-adapter hardware acceptance remains required.
 
-This is a local test candidate. The stable store release remains 1.5.9.
+This was a test candidate for 1.5.10. The stable release at that stage was 1.5.9.
 
 ## 1.5.10~rc1
 
@@ -17,7 +30,7 @@ This is a local test candidate. The stable store release remains 1.5.9.
 - **Upload wakeup.** Preserve a manual Upload request that arrives while the worker clears its wake event. Accepted server jobs continue to be polled through their saved receipt instead of being reposted.
 - **Wi-Fi errors.** Classify busy and permission failures from complete tool output while keeping the displayed message short. The existing automatic scan path, channel plans, monitor setting, Scout and GPS configuration remain unchanged.
 
-This is a test candidate. The stable store release remains 1.5.9. Hardware acceptance is separate from automated validation.
+This was a test candidate for 1.5.10. The stable release at that stage was 1.5.9. Hardware acceptance is separate from automated validation.
 
 ## 1.5.9
 

@@ -107,7 +107,7 @@ def test_the_store_listing_declares_the_background_service():
                                           "background_service", "external_display"])
     assert all(isinstance(v, bool) for v in permissions.values())
     assert permissions["background_service"] is True
-    assert manifest["version"] == "1.5.10~rc2"
+    assert manifest["version"] == "1.5.10"
     from quartermaster import __version__
     assert __version__ == manifest["version"]
     assert "## 1.4.19" in (ROOT / "CHANGELOG.md").read_text()
@@ -162,7 +162,7 @@ def test_the_package_passes_the_store_checks(tmp_path):
         assert not any(DANGEROUS.search(line) for line in path.read_text().splitlines())
     fields = subprocess.run(["dpkg-deb", "-f", str(deb), "Version", "Architecture"], capture_output=True,
                             text=True, check=True).stdout
-    assert "Version: 1.5.10~rc2" in fields.splitlines() and "Architecture: all" in fields.splitlines()
+    assert "Version: 1.5.10" in fields.splitlines() and "Architecture: all" in fields.splitlines()
     depends = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Depends"], text=True)
     for package in ("firmware-realtek", "firmware-mediatek", "firmware-atheros"):
         assert package + " | gh0st-wifi" in depends.strip().split(", ")
