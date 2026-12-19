@@ -7,6 +7,7 @@ from quartermaster.system.language import message as ui_message
 from quartermaster.system.language import join_messages
 from quartermaster.aircraft import adsb, hackrf
 from quartermaster.lora import mesh, sx1262
+from quartermaster.nodes.esp32 import NOT_PLUGGED
 from quartermaster.system import hardware, powerguard, radio_choices
 from quartermaster.ui.gfx import (AMBER, BAND_COLOR, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, LINE,
                                   MUTED, SURFACE, TEXT, W, font)
@@ -400,6 +401,11 @@ class Hardware(Screen):
             return card
         if node["updating"]:
             card.update(detail=ui_message("Being updated"), detail_color=GOLD)
+        elif not node["connected"] and node.get("transport", "").startswith("scout-gpio-"):
+            interrupted = bool(node["error"] and node["error"] != NOT_PLUGGED)
+            color = AMBER if interrupted else FAINT
+            card.update(color=color, detail=ui_message("Connection interrupted") if interrupted else
+                        ui_message("Disconnected"), detail_color=color)
         elif not node["connected"]:
             card.update(color=FAINT, detail=ui_message("Not plugged in"), detail_color=FAINT)
         elif node["error"]:

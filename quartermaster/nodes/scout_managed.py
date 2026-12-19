@@ -6,6 +6,7 @@ GPS, display, clock and power configuration is checked, never changed here.
 """
 
 from dataclasses import dataclass
+import errno
 import math
 import os
 import platform
@@ -31,6 +32,7 @@ RECOVERY_MARK = "scout-recovery"
 RECOVERY_SECONDS = 32.0
 RECOVERY_BYTES = 256
 CLOCK_ATTEMPTS = 3
+WRITE_READY_WAITS = 8
 _last_sessions = weakref.WeakKeyDictionary()
 
 
@@ -80,36 +82,82 @@ def _read_ready(fd, size, timeout):
     return data
 
 
-def _write_request(serial, data, timeout, clock, pause=time.sleep):
+def _write_request(serial, data, timeout, clock, pause=time.sleep, *, fd=None):
     """Pace short bursts on the CardputerZero firmware UART.
 
-    Keep the entire frame under its original deadline. A partial write
-    ends this exchange immediately, without sending the remaining bytes.
+    The physical descriptor was verified nonblocking when opened. A complete
+    write needs no readiness wait or serial reconfiguration. Only EAGAIN means
+    that no bytes were accepted and permits a bounded wait before another try.
+    Partial writes, other errors and late completions remain terminal.
     """
-    deadline = clock() + timeout
+    began = clock()
+    deadline = began + timeout
     sent = 0
+    accepted, waits, write_elapsed, before_write = 0, 0, 0.0, 0.0
+
+    def failure(reason, error=TransportError):
+        # Fixed text and bounded numbers only: never log request bytes,
+        # session IDs, descriptor numbers or arbitrary returned values.
+        def ms(value):
+            return round(min(999.999, max(0.0, value)) * 1000)
+
+        count_text = "unknown" if accepted is None else str(accepted)
+        return error("%s (burst=%d, confirmed_prior_bytes=%d, current_accepted_bytes=%s, "
+                     "elapsed_ms=%d, write_ms=%d, remaining_before_write_ms=%d, ready_waits=%d)" %
+                     (reason, min(999, sent // 4 + 1), min(999999, sent), count_text,
+                      ms(clock() - began), ms(write_elapsed), ms(before_write), waits))
+
     while sent < len(data):
-        remaining = deadline - clock()
-        if remaining <= 0:
-            raise WriteTimeout("Scout request timed out during write")
-        if remaining != serial.write_timeout:
-            serial.write_timeout = remaining
         part = data[sent:sent + 4]
-        try:
-            count = serial.write(part)
-        except Exception as exc:
-            from serial import SerialTimeoutException
-            if isinstance(exc, SerialTimeoutException):
-                raise WriteTimeout("Scout serial write timed out; no retry is safe") from exc
-            raise
-        if type(count) is not int or count != len(part):
-            raise TransportError("Incomplete Scout request burst")
+        accepted, waits, write_elapsed, before_write = 0, 0, 0.0, 0.0
+        while True:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise failure("Scout request timed out before write", WriteTimeout)
+            if fd is None and remaining != serial.write_timeout:
+                # Injected serial-like ports retain their timed-write contract.
+                # The setter may itself take time; do not write after it expires.
+                serial.write_timeout = remaining
+            started = clock()
+            before_write = deadline - started
+            if before_write <= 0:
+                raise failure("Scout request timed out before write", WriteTimeout)
+            accepted = None
+            try:
+                count = os.write(fd, part) if fd is not None else serial.write(part)
+            except Exception as exc:
+                write_elapsed += max(0.0, clock() - started)
+                if fd is not None and isinstance(exc, OSError) and exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    accepted = 0  # POSIX EAGAIN did not accept any of this burst.
+                    if waits >= WRITE_READY_WAITS:
+                        raise failure("Scout write readiness retry limit reached") from exc
+                    remaining = deadline - clock()
+                    if remaining <= 0:
+                        raise failure("Scout request timed out waiting to write", WriteTimeout) from exc
+                    waits += 1
+                    try:
+                        ready = select.select([], [fd], [], remaining)[1]
+                    except Exception as wait_error:
+                        raise failure("Scout write readiness wait interrupted") from wait_error
+                    if not ready:
+                        raise failure("Scout request timed out waiting to write", WriteTimeout) from exc
+                    continue
+                if fd is None:
+                    from serial import SerialTimeoutException
+                    if isinstance(exc, SerialTimeoutException):
+                        raise failure("Scout serial write timed out; no retry is safe", WriteTimeout) from exc
+                raise failure("Scout request write interrupted; no retry is safe") from exc
+            write_elapsed += max(0.0, clock() - started)
+            if type(count) is int and 0 <= count <= len(part):
+                accepted = count  # Kernel acceptance, not proof of MCU receipt.
+            if type(count) is not int or count != len(part):
+                raise failure("Incomplete Scout request burst")
+            if deadline - clock() <= 0:
+                raise failure("Scout request timed out during write", WriteTimeout)
+            break
         sent += count
-        remaining = deadline - clock()
-        if remaining <= 0:
-            raise WriteTimeout("Scout request timed out during write")
         if sent < len(data):
-            pause(min(.001, remaining))
+            pause(min(.001, max(0.0, deadline - clock())))
     return sent
 
 
@@ -283,7 +331,7 @@ class ScoutConnector:
                 raise TransportError("Scout connection was cancelled")
 
         def write(data, timeout):
-            return _write_request(serial, data, timeout, self.monotonic)
+            return _write_request(serial, data, timeout, self.monotonic, fd=fd)
 
         def read(size, timeout):
             if fd is not None:
