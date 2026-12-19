@@ -123,6 +123,13 @@ class Diagnostics(Details):
                      (ui_message("Automatic"), str(counts["user-override"]))]
         if "usb_monitor_debug" in found:
             rows += monitor_rows(found["usb_monitor_debug"])
+        if "wifi_allocation" in found:
+            state = found["wifi_allocation"]["state"]
+            text = {"5+6": "5 + 6 GHz", "pending": ui_message("Waiting"),
+                    "waiting-for-reservation": ui_message("Waiting"), "restore-pending": ui_message("Recovery"),
+                    "restored": ui_message("Restored"), "helper-unavailable": ui_message("Unavailable")}.get(
+                        state, ui_message("All"))
+            rows += [(ui_message("Radio assignments"), text)]
         return rows
 
     def handle(self, key, app):

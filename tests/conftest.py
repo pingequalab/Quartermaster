@@ -112,6 +112,23 @@ def no_real_lora_identity(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_scan_requests(monkeypatch):
+    """Scanner tests only talk to an explicitly injected NetworkManager bus."""
+    from quartermaster.radio import nm_scan
+
+    def refuse():
+        raise OSError("No test requests a scan from the host NetworkManager")
+    monkeypatch.setattr(nm_scan, "system_bus", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_real_managed_scan_recovery(monkeypatch):
+    """App tests cannot read or recover the host's live scanner ownership journal."""
+    from quartermaster.radio import managed_scan
+    monkeypatch.setattr(managed_scan, "recovery_rows", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def no_real_scan_events(monkeypatch):
     """No test listens to the radios of the machine it runs on: a fleet hears of no sweep unless the test hands it
     the events."""

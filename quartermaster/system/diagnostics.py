@@ -14,6 +14,8 @@ SETTINGS = frozenset(("deep_scan", "deep_scan_all", "deep_scan_plan", "direct_sc
 AUDIO_COUNTS = ("pending", "coalesced", "expired", "played", "failures")
 USB_CONNECTION_STATES = ("pending", "held", "already-blocked", "connected", "unmanaged", "unavailable",
                          "user-override", "error", "restore-pending", "restored")
+WIFI_ROLE_STATES = ("pending", "all-bands", "5+6", "helper-unavailable", "waiting-for-reservation",
+                   "fallback", "restore-pending", "restored")
 
 
 def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
@@ -45,6 +47,11 @@ def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
                     if isinstance(state, str) and state in counts:
                         counts[state] += 1
                 found["usb_autoconnect"] = counts
+        scan_roles = getattr(drive, "_scan_ownership_status", None)
+        if callable(scan_roles):
+            state = scan_roles().get("state")
+            if state in WIFI_ROLE_STATES:
+                found["wifi_allocation"] = {"state": state}
     candidates = [(getattr(source, "state", "") in ("running", "stopping"),
                    getattr(source.deep, "debug_report_at", 0.0), source.deep)
                   for source in (drive, recon) if getattr(getattr(source, "deep", None), "debug", False) is True]

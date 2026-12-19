@@ -38,12 +38,32 @@ For image builders keeping a vendor kernel, the community rtw89 backport built a
 
 ## Automatic Wi-Fi and radio choices
 
-**Wi-Fi radios scan their supported bands automatically.** Manual per-adapter band selection is no longer
-offered in Hardware or Settings. Earlier saved per-adapter band limits return to **Auto** when settings load.
-This removes the optional frequency-restricted scan path from ordinary wardriving and Recon. It does not reset
-other saved settings or change the firmware or GPS connection of a Scout Cap.
+**Wi-Fi radios are allocated automatically.** Manual per-adapter band selection is no longer offered in
+Hardware or Settings. Earlier saved per-adapter band limits return to **Auto** when settings load. This does
+not reset other saved settings or change the firmware or GPS connection of a Scout Cap.
 
-The **Hardware** screen shows the bands reported by each Wi-Fi adapter and its current scan status. Pressing
+The development scan candidate adds a CardputerZero Wardrive policy. When Monitor mode, Direct scans and
+Radio tuning are off, Wi-Fi bands kept is All, and the built-in 2.4 GHz radio is selected and available,
+one eligible tri-band USB adapter focuses on every permitted 5 and 6 GHz frequency. Other USB adapters
+continue ordinary full-band scanning. With two tri-band USB adapters, this retains a USB receiver for
+2.4 GHz as well as the built-in radio. A single eligible tri-band USB can use the same high-band role,
+with 2.4 GHz covered by the built-in radio.
+
+The policy requires a disconnected USB radio with no default route, a verified connection reservation,
+and the matching radio helper. Unsupported drivers or a missing/older helper keep ordinary Auto behavior.
+If a restricted scan fails, the adapter returns to ordinary scans only after ownership restoration is
+confirmed. An uncertain cleanup pauses that adapter and reports recovery pending; other radios, Scout
+and GPS keep their independent paths. Removing the built-in coverage returns the selected USB to full
+bands after restoration. It stays on full bands for the rest of that recording.
+
+This policy does not select only popular channels, shorten dwell times, enable monitor mode, or change
+the saved settings. It is new behavior in the development candidate, not a description of older Auto
+releases. Recon, DIY images and explicit monitor/direct/tuning modes retain their existing allocation.
+Compare network yield on hardware before treating the new policy as an improvement.
+
+The **Hardware** screen shows the bands reported by each Wi-Fi adapter and its current scan status. During
+an active automatic high-band scan, its band badges show 5 and 6 GHz. The full physical capability report
+is retained. Pressing
 **OK** on a Wi-Fi card does not open a band picker. A tri-band adapter can cover 2.4, 5 and 6 GHz, subject to the
 channels enabled by its driver and country settings. CardputerZero's built-in radio supports 2.4 GHz. A model
 name such as AC1200 does not grant 6 GHz support.
@@ -55,7 +75,9 @@ name such as AC1200 does not grant 6 GHz support.
 | **Auto** | Use the existing automatic scan path and supported bands. |
 | **Disabled** | Leave this adapter out of Quartermaster scanning without disconnecting its network. |
 
-Bluetooth controllers retain **Auto**, **Use this radio**, and **Disabled**. These selections follow the
+Bluetooth controllers retain **Auto**, **Use this radio**, and **Disabled**. CardputerZero Wardrive prefers
+an available built-in controller in Auto; if none is eligible, USB fallback remains available. An explicit
+selection takes precedence. These selections follow the
 radio's permanent address or USB serial when available, with a physical-connection fallback. Unplugged saved
 selections can be removed with Auto. A selected Bluetooth controller does not silently switch to another when
 it is unplugged. ESP32 nodes, including Scout Cap, keep their separate scan settings in **My nodes**.
@@ -95,11 +117,28 @@ scanning continues normally. **Recovery** means restoration is still pending, wh
 that the worker has restored or released its own temporary change. **Automatic** records an external
 override that the worker respected. These are counts, not a list of saved networks.
 
-The worker uses the app user's existing NetworkManager permission. It does not ask for a password,
-install new permission rules, or change a device's managed state. If the main app exits unexpectedly,
+The connection worker uses the app user's existing NetworkManager permission. It does not ask for a password,
+install new permission rules, or change a device's managed state. The separate high-band scan worker
+temporarily changes Managed only on its verified, disconnected USB radio. If the main app exits unexpectedly,
 the separate worker attempts restoration. If the worker itself is forcibly killed or NetworkManager
 cannot be reached, a private recovery record allows a later Wardrive worker to retry for the same
 device and NetworkManager instance. A pending recovery is not confirmation that restoration succeeded.
+
+The high-band worker has its own private recovery record and helper session. It waits for matching
+per-interface scan completion and acknowledged cleanup before restoring NetworkManager management.
+At the next Wardrive start, an unfinished lease is recovered even if the new recording does not qualify
+for high-band allocation. Only the affected USB adapter waits for a valid recovery; built-in Wi-Fi,
+Bluetooth, Scout and GPS are not put into this lease. A malformed recovery record pauses USB scanning
+conservatively and reports that recovery is unavailable. Do not remove recovery files to bypass that check.
+
+If both the app and its cleanup worker are forcibly killed, the USB may remain reserved until a later
+Wardrive start retries the private recovery record. Opening only the idle app or Recon does not run this
+recovery. Normal Stop + save and an ordinary app exit use the separate cleanup worker.
+
+**Settings > Diagnostics > Radio assignments** shows the current automatic allocation state. **5 + 6 GHz**
+means the lease is active, **Waiting** means it has not been acquired, **All** means ordinary scanning,
+and **Recovery** means the adapter has not yet been returned safely. These statuses are separate from
+the USB auto-connect counts.
 
 ## 6 GHz
 

@@ -255,8 +255,24 @@ def test_events_that_stop_coming_in_the_middle_of_a_sweep_send_it_back_to_pollin
         return real(interface)
     radio.look = look
     found = names(held.scan())
-    assert "01" in found and len(radio.dumps) >= 2 and len(radio.asked) == 2
+    assert "01" in found and len(radio.dumps) >= 2 and len(radio.asked) == 1
+    assert radio.lost == 0, "losing the event reader must not replay an already-started request"
     assert radio.now[0] < 112.0
+
+
+def test_lost_request_reply_and_event_reader_do_not_trigger_immediate_fallback_scan(radio):
+    held = scanner(radio)
+    radio.deaf = True
+
+    class Uncertain:
+        def request(self):
+            radio.ask()
+            radio.listening = False
+            return True  # The request may have been accepted before its reply was lost.
+    held.requester = Uncertain()
+    assert held.scan() == []
+    assert radio.asked == [100.0, 104.0, 108.0]
+    assert radio.now[0] == pytest.approx(112.0), "the original sweep deadline still bounds the fallback"
 
 
 def test_stopping_ends_the_wait_for_a_sweep_at_once(radio):
@@ -834,6 +850,169 @@ def test_a_listener_that_was_stopped_never_starts_again():
     events.stop()
     now[0] = 10.0 + wifi.EVENTS_RETRY + 60
     assert not events.start() and len(children) == 1
+    until(lambda: not readers())
+
+
+def test_notification_between_state_read_and_wait_is_not_lost():
+    events, _, _ = listening()
+    events.start()
+    try:
+        token = events.token(IFACE)
+        assert events.look(IFACE) == (0, 0, False)
+        events.note(IFACE, "finished")
+        # A long timeout makes a missed notification observable without a
+        # timing-sensitive benchmark: the waiter must return before join.
+        done = threading.Event()
+        thread = threading.Thread(target=lambda: (events.wait(IFACE, token, 10, threading.Event()), done.set()))
+        thread.start()
+        assert done.wait(1)
+        thread.join(1)
+    finally:
+        events.stop()
+    until(lambda: not readers())
+
+
+@pytest.mark.parametrize("ending", ["finished", "aborted", "reader-end", "reader-failure", "stop", "unplug"])
+def test_event_wait_wakes_for_completion_reader_failure_stop_and_unplug(ending):
+    events, children, _ = listening()
+    events.start()
+    events.note(IFACE, "started")
+    token, halt = events.token(IFACE), threading.Event()
+    entered, done = threading.Event(), threading.Event()
+
+    def wait():
+        entered.set()
+        events.wait(IFACE, token, 10, halt)
+        done.set()
+    thread = threading.Thread(target=wait)
+    thread.start()
+    try:
+        assert entered.wait(1)
+        if ending in ("finished", "aborted"):
+            events.note(IFACE, ending)
+        elif ending == "reader-end":
+            children[0].end()
+        elif ending == "reader-failure":
+            # Closing stdout can end its iterator before poll reports exit.
+            children[0].stdout.waiting.put(None)
+        elif ending == "stop":
+            events.stop()
+        else:
+            halt.set()
+            events.wake()
+        assert done.wait(1)
+        thread.join(1)
+        if ending.startswith("reader"):
+            until(lambda: not events.alive())
+    finally:
+        events.stop()
+        thread.join(1)
+    until(lambda: not readers())
+
+
+def test_other_radio_events_do_not_change_this_radios_notification_token():
+    events, _, _ = listening()
+    events.start()
+    try:
+        token = events.token(IFACE)
+        events.note("wlan2", "started")
+        events.note("wlan2", "finished")
+        assert events.token(IFACE) == token
+        assert events.look(IFACE) == (0, 0, False)
+    finally:
+        events.stop()
+    until(lambda: not readers())
+
+
+def test_notified_sweep_completes_without_waiting_for_the_poll_interval(monkeypatch):
+    events, _, _ = listening()
+    events.start()
+    waiting, scanned, commands = threading.Event(), threading.Event(), []
+
+    class Request:
+        def request(self):
+            events.note(IFACE, "started")
+            return True
+
+        def close(self):
+            pass
+
+    class Notified(wifi.AdapterScanner):
+        def _event_wait(self, source, token, seconds):
+            waiting.set()
+            super()._event_wait(source, token, seconds)
+
+    def runner(args, **kwargs):
+        commands.append(args)
+        return Result(0, b"BSS aa:bb:cc:dd:ee:01(on wlan1)\n\tlast seen: 0 ms ago\n\tfreq: 5180\n\tsignal: -40 dBm\n\tSSID: test\n")
+    held = Notified({"interface": IFACE}, runner=runner, requester=Request())
+    held.events, held.direct, held.event_poll = events, False, 5.0
+    results = []
+    monkeypatch.setattr(wifi.shutil, "which", lambda name: "/usr/bin/" + name)
+    thread = threading.Thread(target=lambda: (results.extend(held.scan()), scanned.set()))
+    thread.start()
+    try:
+        assert waiting.wait(1)
+        events.note(IFACE, "finished")
+        assert scanned.wait(1), "a five-second polling interval must not delay a kernel completion"
+        assert names(results) == ["01"] and len(commands) == 1
+    finally:
+        held.halt.set()
+        events.stop()
+        thread.join(2)
+        held.close()
+    until(lambda: not readers())
+
+
+def test_fleet_stop_wakes_waiting_scanners_and_closes_each_requester(monkeypatch):
+    made, closed, waiting = [], [], threading.Event()
+
+    class Scanner(wifi.AdapterScanner):
+        def __init__(self, adapter):
+            super().__init__(adapter)
+            made.append(self)
+
+        def scan(self):
+            token = self.events.token(self.interface)
+            waiting.set()
+            self.events.wait(self.interface, token, 20, self.halt)
+            return []
+
+        def close(self):
+            closed.append(self)
+            super().close()
+    fleet = wifi.WifiFleet([{"interface": IFACE}], lambda *args: None, scanner=Scanner)
+    events, _, _ = listening()
+    fleet.events = events
+    events.start()
+    fleet.start()
+    assert waiting.wait(1)
+    fleet.stop()
+    assert closed == made and len(made) == 1 and not fleet._workers
+    until(lambda: not readers())
+
+
+def test_setting_scanner_stop_itself_wakes_a_notification_wait():
+    events, _, _ = listening()
+    events.start()
+    held = wifi.AdapterScanner({"interface": IFACE})
+    held.events = events
+    token, entered, done = events.token(IFACE), threading.Event(), threading.Event()
+
+    def wait():
+        entered.set()
+        held._event_wait(events, token, 20)
+        done.set()
+    thread = threading.Thread(target=wait)
+    thread.start()
+    try:
+        assert entered.wait(1)
+        held.halt.set()
+        assert done.wait(1)
+    finally:
+        events.stop()
+        thread.join(1)
+        held.close()
     until(lambda: not readers())
 
 

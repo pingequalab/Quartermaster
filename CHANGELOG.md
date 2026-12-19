@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased scan candidate
+
+- **Scan completion notifications.** Wake the waiting adapter directly when its kernel scan event arrives. Keep the existing request spacing, deadlines, partial-result delivery and fallback polling. Each adapter retains its own worker.
+- **Persistent NetworkManager requests.** Reuse a private D-Bus connection per adapter for ordinary `RequestScan({})` calls. Fall back to the existing command when the request could not be sent. A lost reply does not immediately send a duplicate request.
+- **Automatic CardputerZero radio allocation.** With Monitor, Direct scans and Radio tuning off, all results retained, and an enabled built-in 2.4 GHz scanner, one eligible tri-band USB adapter can scan all permitted 5 and 6 GHz frequencies. Other USB adapters retain ordinary all-band scans. The selected adapter requires a confirmed automatic-connection hold, an exclusive scan lease and a compatible radio helper. Manual per-adapter band selection remains removed.
+- **Ownership and recovery.** The selected USB radio temporarily leaves NetworkManager management while retaining the normal wireless interface type. The helper matches scan completion to that interface, drains work before returning ownership and retains recovery state when cleanup is uncertain. Connected and routed adapters remain protected. Diagnostics and Hardware distinguish active high-band scanning from pending recovery.
+- **Built-in Bluetooth preference.** CardputerZero Wardrive prefers the internal controller in Auto when it is available. Explicit controller selections and disabled radios retain precedence; a missing built-in controller can still fall back to an eligible USB controller.
+
+This candidate requires hardware acceptance. It does not claim a measured scan-rate or unique-network improvement. The new automatic high-band allocation is a behavior change, separate from the earlier removal of manual band choices. Scout firmware, GPIO transport, GPS, logging formats and saved radio preferences are unchanged.
+
 ## 1.5.10
 
 - **USB automatic connections during Wardrive.** Temporarily pause NetworkManager auto-connect on disconnected USB Wi-Fi adapters selected for scanning. Restore the previous behavior when recording stops, leave internal and connected radios alone, and preserve saved network profiles. A separate worker handles cleanup after an app exit; Diagnostics distinguishes applied protection, unavailable control and pending restoration. Scan channels, sweep timing and Monitor mode choices are unchanged. This addition still needs device acceptance and does not promise a particular scan rate.

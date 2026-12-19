@@ -102,6 +102,29 @@ class System:
     def present(self, iface):
         return (self.net / iface).exists()
 
+    def phy(self, iface):
+        """Current kernel wireless identity, independent of an interface's reusable name."""
+        if not isinstance(iface, str) or not NAME.fullmatch(iface):
+            return None
+        try:
+            value = (self.net / iface / "phy80211" / "name").read_text().strip()
+            return value if re.fullmatch(r"phy[0-9]+", value) else None
+        except OSError:
+            return None
+
+    def managed_scan_reserved(self, iface, identity):
+        """Only our durable, same-boot USB lease permits holding an unmanaged radio."""
+        try:
+            # The worker is also a standalone isolated script.
+            if __name__ == "__main__":
+                package = str(Path(__file__).resolve().parents[2])
+                if package not in sys.path:
+                    sys.path.insert(0, package)
+            from quartermaster.radio.managed_scan import recovery_rows
+            return any(row["iface"] == iface and row["identity"] == identity for row in recovery_rows())
+        except (OSError, ValueError, RuntimeError, ImportError):
+            return False
+
     def routed(self, iface):
         """Protect externally configured default routes too, including IPv6."""
         try:
@@ -145,6 +168,12 @@ class System:
         # This private connection is never reconnected in-place: names cannot be
         # recycled on a restarted bus between this check and the actual write.
         self.call(owner, path, PROPERTIES, "Set", "ssv", DEVICE, "Autoconnect", bool(enabled))
+
+    def set_managed(self, owner, path, enabled, bus_id):
+        """Runtime ownership only; the separate managed-scan worker owns its recovery journal."""
+        if not BUS_ID.fullmatch(bus_id) or self.bus_id() != bus_id:
+            raise Unavailable("System bus identity unavailable")
+        self.call(owner, path, PROPERTIES, "Set", "ssv", DEVICE, "Managed", bool(enabled))
 
     def close(self):
         if self.bus is not None:
@@ -309,11 +338,14 @@ class Backend:
         props = self.system.properties(owner, path)
         if props["Interface"] != iface or props["DeviceType"] != 2 or self.system.identity(iface) != identity:
             return "unavailable"
-        if not props["Managed"]:
+        reserved = (not props["Managed"] and
+                    getattr(self.system, "managed_scan_reserved", lambda *_: False)(iface, identity))
+        if not props["Managed"] and not reserved:
             return "unmanaged"
+        idle_state = 10 if reserved else 30
         if self.exempt.get(iface) == identity:
             return "user-override" if props["Autoconnect"] else "already-blocked"
-        if props["State"] != 30 or props["ActiveConnection"] != "/" or self.system.routed(iface):
+        if props["State"] != idle_state or props["ActiveConnection"] != "/" or self.system.routed(iface):
             # A user is allowed to connect. Do not fight that choice or disconnect it.
             if row and props["Autoconnect"] is True:
                 del self.leases[iface]
@@ -352,7 +384,7 @@ class Backend:
             return "connected"
         self.system.set_autoconnect(owner, path, False, bus_id)
         after = self.system.properties(owner, path)
-        if after["State"] != 30 or after["ActiveConnection"] != "/":
+        if after["State"] != idle_state or after["ActiveConnection"] != "/":
             self._release(iface)
             self.exempt[iface] = identity
             return "connected"

@@ -40,3 +40,23 @@ def test_no_connection_status_is_invented_for_older_or_inactive_drives():
     old = SimpleNamespace(performance=performance.DrivePerformance(), state="saved")
     assert "usb_autoconnect" not in diagnostics.collect({}, [], old)
     assert "usb_autoconnect" not in diagnostics.collect({}, [], drive({}))
+
+
+def test_scan_allocation_export_keeps_only_allowlisted_state():
+    source = drive({})
+    source._scan_ownership_status = lambda: {"state": "5+6", "interface": "private-interface",
+                                            "identity": "private-device", "error": "private-error"}
+    found = diagnostics.collect({}, [], source)
+    assert found["wifi_allocation"] == {"state": "5+6"}
+    assert "private" not in json.dumps(found)
+    source._scan_ownership_status = lambda: {"state": "private-error"}
+    assert "wifi_allocation" not in diagnostics.collect({}, [], source)
+
+
+def test_scan_allocation_distinguishes_active_highband_from_pending_restore(tmp_path):
+    app = make_app(tmp_path)
+    app.drive = drive({})
+    app.drive._scan_ownership_status = lambda: {"state": "5+6"}
+    assert ("Radio assignments", "5 + 6 GHz") in Diagnostics().rows(app)
+    app.drive._scan_ownership_status = lambda: {"state": "restore-pending"}
+    assert ("Radio assignments", "Recovery") in Diagnostics().rows(app)

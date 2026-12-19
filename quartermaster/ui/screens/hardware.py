@@ -75,12 +75,17 @@ class Hardware(Screen):
                     "right": adapter["band_label"], "radio": adapter}
             if adapter["interface"] in parked:
                 card.update(detail=ui_message("Paused to save USB power"), detail_color=AMBER, right="")
+            elif adapter["interface"] in (status or {}).get("wifi_recovery_blocked", ()):
+                card.update(detail=ui_message("Recovery") + ": " + ui_message("Waiting"),
+                            detail_color=AMBER, bands=(), right="")
             elif adapter["interface"] in joining:
                 card.update(detail=ui_message("Starts listening in a moment"), right="")
             elif live and live.get("error"):
                 card.update(bands=(), detail=live["error"], detail_color=AMBER, right="")
             elif live:
                 card["right"] = plural(live.get("sweeps") or 0, "sweep")
+                if live.get("active_policy") == "auto-highband":
+                    card["bands"] = live.get("active_bands", ())
             elif not adapter["bands"]:
                 card.update(detail=ui_message("No usable bands reported"), detail_color=AMBER, right="")
             if deep is not None and not card.get("detail"):

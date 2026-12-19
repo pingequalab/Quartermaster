@@ -19,7 +19,7 @@ from quartermaster.logbook.positions import FixIndex
 from quartermaster.logbook.timed_position import TimedPositions, timed
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.lora import mesh, sx1262
-from quartermaster.radio import autoconnect, deepscan
+from quartermaster.radio import autoconnect, deepscan, managed_scan, scan_roles
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
 from quartermaster.system import faults, hardware, ownership, performance, powerguard, radio_choices
@@ -306,6 +306,10 @@ class Wardrive:
         self._usb_closed_connections = None
         self._usb_connection_errors = {}
         self._usb_connection_lock = threading.Lock()
+        self._scan_roles = None
+        self._closed_scan_roles = None
+        self._scan_recovery = None
+        self._scan_recovery_blocked = set()
         self.receiver = receiver
         self.aircraft = None
         self.aircraft_path = None
@@ -416,14 +420,20 @@ class Wardrive:
         self._scout_positions.clear()
         self.write_fault = ""
         self._stop.clear()
+        self._closed_scan_roles = None
+        self._scan_recovery_blocked.clear()
         with self._usb_connection_lock:
             self._usb_closed_connections = None
             self._usb_connection_errors = {}
         self._started, self._stopped = None, None
         self.waiting, self._waited_at = True, None
         self._sync_usb_connections(chosen)
+        if self.display_profile == "cardputer" and not self.lora_only:
+            self._scan_recovery = managed_scan.Recovery(selected=[a["interface"] for a in chosen if a.get("external")])
+            chosen = self._recovered_adapters(chosen)
         plan = self._guard_on(chosen)
         chosen = self._scanning = self._deep_scan(chosen)
+        chosen = self._scanning = self._automatic_roles(chosen)
         self.fleet = self.fleet_class(chosen, self._wifi_sink, self.cfg.get("wifi_pause", 0.0))
         if hasattr(self.fleet, "performance"):
             self.fleet.performance = self.performance
@@ -458,6 +468,8 @@ class Wardrive:
                     args["source"] = source
                 if assignments:
                     args["assignments"] = assignments
+                if self.display_profile == "cardputer" and source == "auto":
+                    args["prefer_internal"] = True
                 self.ble = BleScanner(**args)
             self._threads.append(threading.Thread(target=self._ble_loop, daemon=True, name="ble"))
         for thread in self._threads:
@@ -554,7 +566,7 @@ class Wardrive:
 
     def _unparked(self, adapters):
         guard = self.guard
-        if guard is None or not guard.parked:
+        if guard is None or not getattr(guard, "parked", None):
             return adapters
         return [a for a in adapters if a["interface"] not in guard.parked]
 
@@ -952,13 +964,39 @@ class Wardrive:
                 self.adapters = hardware.wifi_adapters()
                 chosen = self._chosen_adapters()
                 self._sync_usb_connections(chosen)
+                if self._scan_recovery is not None:
+                    chosen = self._recovered_adapters(chosen)
                 if self.deep is not None:
                     held = list(self.guard.parked) if self.guard is not None else []
                     chosen = self.deep.follow(chosen, self.adapters, self._node_bands(), held=held)
+                chosen = self._automatic_roles(chosen)
                 self._scanning = chosen
                 self.fleet.refresh(self._unparked(chosen))
             except OSError:
                 pass
+
+    def _recovered_adapters(self, adapters):
+        blocked = {a["interface"] for a in adapters if self._scan_recovery.blocked(a)}
+        self._scan_recovery_blocked = blocked
+        return [a for a in adapters if a["interface"] not in blocked]
+
+    def _scan_ownership_status(self):
+        roles = self._scan_roles or self._closed_scan_roles
+        report = roles.status if roles is not None else {"state": "all-bands", "bands": [], "interface": ""}
+        if self._scan_recovery is not None and self._scan_recovery.status in ("pending", "recovery-unavailable"):
+            report = dict(report, state="restore-pending")
+        return report
+
+    def _automatic_roles(self, adapters):
+        """One optional high-band USB scan role; never enables monitor mode."""
+        if (self.display_profile != "cardputer" or self.lora_only or
+                self.cfg.get("deep_scan") or self.cfg.get("direct_scan") or self.cfg.get("radio_tuning") or
+                self.cfg.get("wifi_bands", "all") != "all"):
+            return adapters
+        if self._scan_roles is None:
+            self._scan_roles = scan_roles.Roles(adapters, held=lambda iface:
+                self._usb_connection_status().get(iface) in ("held", "already-blocked"))
+        return self._scan_roles.attach(adapters, available=self._unparked(adapters))
 
     def _sync_usb_connections(self, adapters):
         """Reserve USB scanners without changing their scan backend, bands, or connection profiles.
@@ -1033,6 +1071,12 @@ class Wardrive:
             _stop_source("Stopping Wi-Fi scans", self.fleet.stop)
         if self.deep is not None:
             _stop_deep(self.deep, "Stopping Deep scan")
+        if self._scan_roles is not None:
+            _stop_source("Restoring automatic Wi-Fi scan roles", self._scan_roles.close)
+            self._closed_scan_roles = self._scan_roles
+            self._scan_roles = None
+        if self._scan_recovery is not None:
+            _stop_source("Restoring previous Wi-Fi scan ownership", self._scan_recovery.close)
         self._close_usb_connections()
         for thread in self._threads:
             if thread.ident is not None:
@@ -1508,6 +1552,8 @@ class Wardrive:
                        watch=self.watch.status() if self.watch is not None else None,
                        deep=self.deep.status() if self.deep is not None else None,
                        usb_autoconnect=self._usb_connection_status(),
+                       wifi_allocation=self._scan_ownership_status(),
+                       wifi_recovery_blocked=sorted(self._scan_recovery_blocked),
                        power=self._power_status(),
                        active_nodes=self.active_nodes(),
                        adapters=self.radio_status(), ble_error=self.ble_error, ble_nodes=self._nodes_hear_ble(),

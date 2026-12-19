@@ -43,9 +43,9 @@ class Interface:
         self.calls.append("stop")
 
 
-def open_scanner(source, objects=OBJECTS, available=adapters):
+def open_scanner(source, objects=OBJECTS, available=adapters, **options):
     calls = []
-    scanner = BleScanner(source=source, adapters=available)
+    scanner = BleScanner(source=source, adapters=available, **options)
     scanner.dbus = SimpleNamespace(Interface=lambda obj, name: Interface(calls), Boolean=bool, String=str,
                                    exceptions=SimpleNamespace(DBusException=RuntimeError))
     bus = SimpleNamespace(get_object=lambda name, path: path)
@@ -72,6 +72,45 @@ def test_the_chosen_controller_is_the_only_one_read(source, selected, mac):
 def test_auto_does_not_consult_sysfs_or_change_the_existing_choice():
     scanner, _ = open_scanner("auto", available=lambda: pytest.fail("Auto must not inspect USB topology"))
     assert scanner.adapter_path == BUILTIN
+
+
+def test_cardputer_preference_uses_builtin_even_when_usb_is_listed_first():
+    objects = dict(reversed(list(OBJECTS.items())))
+    scanner, _ = open_scanner("auto", objects=objects, prefer_internal=True)
+    assert scanner.adapter_path == BUILTIN
+    assert [item["address"] for item in scanner.scan()] == ["AA:00:00:00:00:01"]
+    scanner.close()
+
+
+def test_builtin_preference_preserves_usb_fallback_and_explicit_assignment():
+    available = lambda: [{"name": "hci1", "external": True, "radio_id": "bt:usb"}]
+    scanner, _ = open_scanner("auto", available=available, prefer_internal=True)
+    assert scanner.adapter_path == USB
+    scanner.close()
+    available = lambda: [{"name": "hci0", "external": False, "radio_id": "bt:internal"},
+                         {"name": "hci1", "external": True, "radio_id": "bt:usb"}]
+    scanner, _ = open_scanner("auto", available=available, prefer_internal=True,
+                              assignments={"bt:usb": "selected"})
+    assert scanner.adapter_path == USB
+    scanner.close()
+
+
+def test_builtin_preference_respects_disabled_builtin_radio():
+    available = lambda: [{"name": "hci0", "external": False, "radio_id": "bt:internal"},
+                         {"name": "hci1", "external": True, "radio_id": "bt:usb"}]
+    scanner, _ = open_scanner("auto", available=available, prefer_internal=True,
+                              assignments={"bt:internal": "off"})
+    assert scanner.adapter_path == USB
+    scanner.close()
+
+
+def test_builtin_preference_closes_its_private_bus_with_bounded_stop():
+    scanner, _ = open_scanner("auto", prefer_internal=True)
+    seen = []
+    scanner.bus = SimpleNamespace(close=lambda: seen.append("closed"))
+    scanner.adapter = SimpleNamespace(StopDiscovery=lambda **kwargs: seen.append(kwargs))
+    scanner.close()
+    assert seen == [{"timeout": 3}, "closed"]
 
 
 def test_usb_only_refuses_the_builtin_and_recovers_after_hotplug():

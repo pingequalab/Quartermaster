@@ -101,6 +101,33 @@ def test_two_usb_devices_held_and_restored_without_touching_internal():
     assert not journal.rows
 
 
+def test_nm_restart_reholds_autoconnect_for_only_our_exact_managed_scan_lease():
+    backend, system, journal = setup()
+    backend.sync(["wlan1"], now=0)
+    system.generation = ":1.25"
+    item = system.props[system.paths["wlan1"]]
+    item.update(Managed=False, State=10, Autoconnect=True)
+    system.managed_scan_reserved = lambda iface, identity: iface == "wlan1" and identity == system.ids["wlan1"]
+    assert backend.sync(["wlan1"], now=20)["wlan1"] == "held"
+    assert item["Autoconnect"] is False and item["Managed"] is False
+    assert journal.rows[0]["owner"] == ":1.25"
+    backend.restore()
+    assert item["Autoconnect"] is True and item["Managed"] is False
+
+
+@pytest.mark.parametrize("reserved,routed,active", [(False, False, "/"), (True, True, "/"),
+                                                   (True, False, "/active/7")])
+def test_unmanaged_without_valid_idle_reservation_is_never_changed(reserved, routed, active):
+    backend, system, journal = setup()
+    item = system.props[system.paths["wlan1"]]
+    item.update(Managed=False, State=10, ActiveConnection=active)
+    system.managed_scan_reserved = lambda *_: reserved
+    if routed:
+        system.routes.add("wlan1")
+    backend.sync(["wlan1"])
+    assert item["Autoconnect"] is True and not system.writes and not journal.rows
+
+
 @pytest.mark.parametrize("state", [0, 10, 20, 40, 50, 60, 70, 80, 90, 100, 110, 120])
 def test_only_disconnected_state_is_eligible(state):
     backend, system, journal = setup()
