@@ -45,6 +45,11 @@ The kernel definition also contains fields after the stride, so only allocating
 enough space for fields the app reads is insufficient.
 [Linux framebuffer ABI definition](https://github.com/torvalds/linux/blob/master/include/uapi/linux/fb.h)
 
+The old unpacking also read only 16 bits of the 32-bit pixel stride on these
+little-endian systems. That preserved the LCD's 640-byte stride, so it does not
+explain the reported startup failure; the complete layout also fixes this
+separate truncation for larger strides.
+
 The correction reserves the complete native record, including its padding and
 reserved fields. It continues using the full 160-byte variable-information
 record. The process ABI determines the layout, rather than assuming that a

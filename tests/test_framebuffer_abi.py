@@ -114,6 +114,16 @@ def test_native_layout_matches_c_structure_alignment():
 
 
 @pytest.mark.parametrize("word_bytes", [4, 8])
+def test_stride_is_the_complete_unsigned_32_bit_field(monkeypatch, word_bytes):
+    fake = fake_device(monkeypatch, word_bytes, stride=0x12345, size=8, var_changes={1: 1, 3: 1})
+    screen = display.FramebufferDisplay()
+    assert screen.stride == 0x12345  # The old partial layout read only the low 16 bits.
+    assert screen.size == 8  # A one-row viewport needs no large allocation to check stride decoding.
+    screen.close()
+    assert fake.closed == [91] and fake.mappings[0].closes == 1
+
+
+@pytest.mark.parametrize("word_bytes", [4, 8])
 @pytest.mark.parametrize("offsets", [False, True])
 def test_padding_and_visible_offsets_are_respected_and_only_visible_pixels_cleared(monkeypatch, word_bytes, offsets):
     var = {2: 6, 3: 5, 4: 1, 5: 1} if offsets else {}
