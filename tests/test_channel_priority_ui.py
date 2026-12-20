@@ -26,7 +26,7 @@ from tests.test_radio_assignments import USB
 from tests.test_ui import make_app
 
 
-@pytest.mark.parametrize("value", ["popular", "coordinated"])
+@pytest.mark.parametrize("value", ["popular", "coordinated", "shared"])
 def test_channel_priority_default_and_saved_value(tmp_path, value):
     path = tmp_path / "config.json"
     cfg = config.load(path)
@@ -44,7 +44,7 @@ def test_channel_priority_invalid_saved_value_uses_auto(tmp_path, value):
 
 
 @pytest.mark.parametrize("activity", ["wardrive", "recon", "saving", "recon-stopping", "gps-wait"])
-@pytest.mark.parametrize("value", ["popular", "coordinated"])
+@pytest.mark.parametrize("value", ["popular", "coordinated", "shared"])
 def test_channel_priority_cannot_change_until_activity_is_idle(tmp_path, activity, value):
     app = make_app(tmp_path)
     if activity in ("wardrive", "saving"):
@@ -64,7 +64,7 @@ def test_channel_priority_cannot_change_until_activity_is_idle(tmp_path, activit
         app.shutdown()
 
 
-@pytest.mark.parametrize("value", ["popular", "coordinated"])
+@pytest.mark.parametrize("value", ["popular", "coordinated", "shared"])
 def test_channel_priority_idle_change_only_updates_requested_setting(tmp_path, value):
     app = make_app(tmp_path, deep_scan=False, ble=True)
     before = dict(app.cfg)
@@ -79,7 +79,7 @@ def test_channel_priority_idle_change_only_updates_requested_setting(tmp_path, v
         app.shutdown()
 
 
-@pytest.mark.parametrize("value", ["popular", "coordinated"])
+@pytest.mark.parametrize("value", ["popular", "coordinated", "shared"])
 def test_channel_priority_failed_save_does_not_change_recon(tmp_path, monkeypatch, value):
     app = make_app(tmp_path)
     try:

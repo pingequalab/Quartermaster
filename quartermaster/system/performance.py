@@ -30,6 +30,24 @@ def channel_priority_snapshot(status):
         age = status.get("anchor_age_seconds")
         if type(age) in (int, float) and 0 <= age <= 31_536_000 and math.isfinite(age):
             out["anchor_age_seconds"] = round(age, 1)
+    if status.get("policy") == "shared":
+        out["policy"] = "shared"
+        if status.get("phase") in ("preparing", "expanding", "settling", "shared", "restoring", "ordinary"):
+            out["phase"] = status["phase"]
+        # Counts describe the plan, not RF coverage. Never copy assignment
+        # interfaces, node identifiers, frequency lists or free-form reasons.
+        for key in ("participant_count", "fixed_participant_count", "usb_participant_count", "node_participant_count"):
+            value = status.get(key)
+            if type(value) is int and 0 <= value <= 32:
+                out[key] = value
+        for key, limit in (("uncovered_channels", MAX_FREQUENCIES), ("generation", 2_147_483_647),
+                           ("independent_participant_count", 64)):
+            value = status.get(key)
+            if type(value) is int and 0 <= value <= limit:
+                out[key] = value
+        if status.get("independent_count_known", True) is not True:
+            out["independent_count_known"] = False
+            out.pop("independent_participant_count", None)
     if status.get("phase") in ("full", "priority"):
         out["phase"] = status["phase"]
     for key in ("full_sweeps", "priority_sweeps", "priority_passes", "history_channels"):
@@ -44,8 +62,12 @@ def channel_priority_snapshot(status):
     failure = checked_failure({"phase": status.get("failure_phase"), "category": status.get("failure_category")})
     if failure:
         out["failure_phase"], out["failure_category"] = failure["phase"], failure["category"]
-    if status.get("ordinary_restored") is True or status.get("reason") == \
-            "Popular channels unavailable; ordinary scans restored":
+    restored = (status.get("ordinary_restored") is True or status.get("reason") ==
+                "Popular channels unavailable; ordinary scans restored")
+    if status.get("policy") == "shared":
+        restored = (status.get("ordinary_restored") is True and status.get("state") == "failed" and
+                    status.get("phase") == "ordinary")
+    if restored:
         out["ordinary_restored"] = True
     return out
 

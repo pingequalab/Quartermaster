@@ -481,6 +481,78 @@ def coordinated_screens(app, shot):
         app.recon.state, app.recon.radio_status, app.recon._channel_priority_status = state, radio_status, priority_status
 
 
+def shared_screens(app, shot):
+    """Read-only sample handovers. No scan, helper lease or node command is issued."""
+    depth = len(app.stack)
+    options = {key: app.cfg.get(key) for key in
+               ("wifi_channel_priority", "deep_scan", "direct_scan", "radio_tuning")}
+    state, radio_status, priority_status = app.recon.state, app.recon.radio_status, app.recon._channel_priority_status
+    adapters = app.hw.adapters
+    current = {"policy": "shared", "state": "pending", "phase": "preparing", "generation": 3,
+               "participant_count": 2, "usb_participant_count": 2, "node_participant_count": 0,
+               "fixed_participant_count": 1, "uncovered_channels": 0, "independent_participant_count": 0}
+    try:
+        app.cfg.update(wifi_channel_priority="shared", deep_scan=False, direct_scan=False, radio_tuning=False)
+        app.hw.adapters = [dict(ADAPTERS[0]), dict(ADAPTERS[0], interface="wlan2", phy="phy2"),
+                           dict(ADAPTERS[-1])]
+        app.recon.state = "running"
+
+        def sample_radios():
+            shared = current["state"] == "active" and current["phase"] == "shared"
+            pending = current["phase"] in ("preparing", "restoring")
+            return [dict(interface=adapter["interface"], bands=adapter["bands"], sweeps=12,
+                         active_bands=(["5", "6"] if index < 2 else ["2.4"]) if shared else adapter["bands"],
+                         active_policy="selected-bands" if shared and index < 2 else
+                                       "shared-pending" if pending and index < 2 else "auto")
+                    for index, adapter in enumerate(app.hw.adapters)]
+
+        app.recon.radio_status = sample_radios
+        app.recon._channel_priority_status = lambda: current
+        page = screens.Hardware()
+        app.push(page)
+        page.top = next(i for i, row in enumerate(page.cards(app)) if row["title"] == "Channel priority")
+        shot("shared-preparing")
+        current.update(state="active", phase="shared")
+        shot("shared-active")
+        current.update(state="failed", phase="restoring", ordinary_restored=False,
+                       failure_phase="scan", failure_category="buffers")
+        shot("shared-recovering")
+        current.update(phase="ordinary", ordinary_restored=True)
+        shot("shared-fallback")
+    finally:
+        while len(app.stack) > depth:
+            app.pop()
+        app.cfg.update(options)
+        app.hw.adapters = adapters
+        app.recon.state, app.recon.radio_status, app.recon._channel_priority_status = state, radio_status, priority_status
+
+
+def shared_previews(root, out, theme="dark"):
+    """Write native-size samples separately; never replace an existing picture."""
+    written = []
+    for profile, size in (("cardputer", None), *HATS):
+        home = root / profile
+        home.mkdir(parents=True, exist_ok=True)
+        folder = out / "shared" / ("cardputer" if size is None else "diy-%d" % size)
+        folder.mkdir(parents=True, exist_ok=True)
+        app = build(home, None if size is None else Hat(profile, size), theme=theme)
+        if size is not None:
+            app.hw.battery = None
+
+        def shot(name):
+            picture = steady(app)
+            path = folder / (name + ".png")
+            with path.open("xb") as stream:
+                picture.save(stream, format="PNG")
+            written.append(path)
+
+        try:
+            shared_screens(app, shot)
+        finally:
+            app.shutdown()
+    return written
+
+
 def scout_status_pages(app, shot):
     """Sample status only: rendering these pages never calls the GPIO backend."""
     if not app.cardputer:
@@ -1229,14 +1301,24 @@ def main():
                         help="also write both Waveshare HAT screens as waveshare-preview.png")
     parser.add_argument("--diy", action="store_true",
                         help="write only the pictures of the DIY screens, in diy/128 and diy/240 under --out")
+    parser.add_argument("--shared", action="store_true",
+                        help="write separate native-size shared-channel samples for Cardputer and both DIY displays")
     parser.add_argument("--theme", default="dark", choices=sorted(gfx.THEMES), help="the theme the screens are in")
     args = parser.parse_args()
-    if args.diy and not features.check("raqm"):
+    if args.shared and (args.diy or args.hats or args.gif):
+        parser.error("--shared must be used separately from --diy, --hats and --gif")
+    if (args.diy or args.shared) and not features.check("raqm"):
         sys.exit(NO_RAQM + " Install libraqm0 and libfribidi0 first.")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="quartermaster-shots-"))
     scale = args.scale
+    if args.shared:
+        os.environ["TZ"] = "UTC"
+        time.tzset()
+        written = shared_previews(root, out, args.theme)
+        print("%d native-size shared-channel pictures in %s" % (len(written), out / "shared"))
+        return
     if args.diy:
         os.environ["TZ"] = "UTC"
         time.tzset()

@@ -95,9 +95,17 @@ class Hardware(Screen):
                             detail_color=AMBER, right="")
             elif live:
                 card["right"] = count_message(live.get("sweeps") or 0, "%d scan return", "%d scan returns")
-                if live.get("active_policy") in ("auto-highband", "popular-full", "popular-priority", "popular-pending"):
+                if live.get("active_policy") in ("auto-highband", "selected-bands", "popular-full", "popular-priority",
+                                                 "popular-pending", "shared-idle", "shared-pending", "shared-waiting"):
                     card["bands"] = live.get("active_bands", ())
-                if live.get("scan_outcome") == "aborted":
+                if live.get("active_policy") == "shared-idle":
+                    card.update(detail=ui_message("No channels assigned"), bands=(), right="")
+                elif live.get("active_policy") in ("shared-pending", "shared-waiting"):
+                    from quartermaster.ui.channel_priority import phase_words
+                    progress = phase_words(priority) if priority.get("policy") == "shared" and priority.get("phase") in (
+                        "preparing", "expanding", "settling", "restoring") else ui_message("Applying channel shares")
+                    card.update(detail=progress, bands=(), right="")
+                elif live.get("scan_outcome") == "aborted":
                     card.update(detail=ui_message("Last scan aborted; any results kept"), detail_color=AMBER,
                                 bands=(), right="")
                 elif live.get("scan_outcome") == "deadline":
@@ -124,16 +132,17 @@ class Hardware(Screen):
                         card.update(detail=ui_message("Requested: %s") % assignment_words(radio_choices.label(assigned)),
                                     right=ui_message("Waiting") if status is not None or app.recon_running else "")
             cards.append(card)
-        if app.cfg.get("wifi_channel_priority") in ("popular", "coordinated"):
-            from quartermaster.ui.channel_priority import hardware_detail, phase_words, state_words
+        if app.cfg.get("wifi_channel_priority") in ("popular", "coordinated", "shared"):
+            from quartermaster.ui.channel_priority import hardware_detail, phase_words, shared_ready, state_words
             interface = priority.get("interface", "")
             interface = interface if isinstance(interface, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface) else ""
-            active = priority.get("state") == "active"
-            explained = active or bool(priority.get("failure_phase")) or priority.get("policy") == "coordinated" or \
+            active = shared_ready(priority) if priority.get("policy") == "shared" else priority.get("state") == "active"
+            explained = active or bool(priority.get("failure_phase")) or priority.get("policy") in ("coordinated", "shared") or \
                 priority.get("reason") == "Preparing popular channels; ordinary scans continue"
             cards.append({"tag": "WIFI", "color": GOLD, "title": ui_message("Channel priority") +
                           (" · " + interface if interface else ""),
-                          "right": phase_words(priority) if active else "",
+                          "right": phase_words(priority) if active and not (
+                              priority.get("policy") == "shared" and priority.get("independent_participant_count")) else "",
                           "detail": hardware_detail(priority) if source and explained else state_words(priority.get("state")) if source else
                                     ui_message("Starts with the next wardrive or Recon."),
                           "detail_color": GOLD if active else AMBER if source else MUTED})

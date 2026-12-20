@@ -686,7 +686,7 @@ class App:
             self.stale()
             return
         if key == "wifi_channel_priority":
-            if value not in ("auto", "popular", "coordinated"):
+            if value not in ("auto", "popular", "coordinated", "shared"):
                 return
             if self.wardriving or self.recon_running or self._drive_waits or any(
                     getattr(mode, "state", "") == "stopping" for mode in (self.drive, self.recon)):

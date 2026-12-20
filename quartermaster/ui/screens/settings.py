@@ -200,11 +200,13 @@ class Settings(Screen, ListMixin):
             help_text, color = ui_message("Stop %s to change this setting.") % self.locked(app, key), AMBER
         elif helper:
             help_text, color = ui_message("Helper: ") + helper, AMBER
-        elif key == "wifi_channel_priority" and app.cfg.get(key) in ("popular", "coordinated") and any(
+        elif key == "wifi_channel_priority" and app.cfg.get(key) in ("popular", "coordinated", "shared") and any(
                 app.cfg.get(option) for option in ("deep_scan", "direct_scan", "radio_tuning")):
             help_text, color = ui_message("Needs Monitor, Direct scans and Radio tuning Off"), AMBER
         elif key == "wifi_channel_priority" and app.cfg.get(key) == "coordinated":
             help_text, color = ui_message("One USB keeps full scans; a second revisits learned channels with full sweeps."), MUTED
+        elif key == "wifi_channel_priority" and app.cfg.get(key) == "shared":
+            help_text, color = ui_message("Split channels between eligible radios after ownership and coverage checks. Auto is unchanged."), MUTED
         else:
             color = MUTED
         for i, line in enumerate(c.wrap(help_text, W - 20, font("ui", 9))[:2]):

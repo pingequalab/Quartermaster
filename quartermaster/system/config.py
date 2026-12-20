@@ -33,7 +33,7 @@ SECTIONS = [
          ui_message("None is fastest. A pause saves battery.")),
         ("wifi_channel_priority", ui_message("Channel priority"), [("auto", ui_message("Auto")),
          ("popular", ui_message("Popular + full sweeps")),
-         ("coordinated", ui_message("Full + popular (2 USB)"))],
+         ("coordinated", ui_message("Full + popular (2 USB)")), ("shared", ui_message("Share channels"))],
          ui_message("Experimental USB channel revisits between full sweeps. Other channels can be missed while moving.")),
         ("power_guard", ui_message("Power guard"), ON_OFF,
          ui_message("Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going.")),

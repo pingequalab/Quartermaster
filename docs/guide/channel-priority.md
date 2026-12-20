@@ -12,15 +12,21 @@ scans and uses a second for learned-channel revisits with periodic full sweeps. 
 Popular policy keep their existing behavior. The two-USB policy does not change Scout's bands or assign
 exclusive channels to it. See [how the two-USB policy works](#full--popular-with-two-usb-adapters) below.
 
+**Share channels** is a different optional policy. It assigns exact frequency shares to eligible USB radios
+and verified local native nodes, including a configured Scout Cap scanner on CardputerZero. It waits for
+replacement work to be accepted before reducing an old share. Preparation and handoff can temporarily
+overlap; unsupported or independently configured receivers keep their existing behavior. See
+[shared channel assignments](../design/shared-channels.md) for eligibility, status meanings and limits.
+
 ## Enable it or return to Auto
 
 1. Stop Wardrive or Recon and wait for saving to finish. The setting is locked during recording, the initial
    GPS wait and scan shutdown.
 2. Leave **USB monitor mode**, **Direct scans** and **Radio tuning** Off. Popular priority is unavailable
    while any of those modes is enabled. The two-USB policy has the same requirement. Changing Channel
-   priority does not change those settings for you.
+   priority does not change those settings for you. Share channels has the same requirement.
 3. Open **Settings > Scanning > Channel priority** and choose **Popular + full sweeps** or
-   **Full + popular (2 USB)**.
+   **Full + popular (2 USB)**, or **Share channels**.
 4. Start Wardrive or Recon. Open **Hardware** to see the selected interface and its actual policy status.
 5. To restore the usual behavior, stop and save, then change **Channel priority** back to **Auto**.
 
@@ -84,7 +90,8 @@ of a network, proof that every channel received airtime, or proof that all netwo
 names remain excluded from exported performance metadata.
 
 The [coordinated scanning design](../design/coordinated-scanning.md) describes these boundaries and what a
-future complete channel-sharing implementation would need before reducing overlapping scan work.
+complete channel-sharing implementation must check before reducing overlapping scan work. The separate
+[Share channels design](../design/shared-channels.md) documents the optional exact-assignment path.
 
 ## What full and priority sweeps mean
 

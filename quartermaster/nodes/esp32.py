@@ -40,6 +40,7 @@ PROTOCOL = "1"
 SEQUENCED = ("W", "B", "S", "A", "L", "C", "N", "J")
 REMOTE = ("HELLO", "PLAN", "IDENT", "LED", "REBOOT")
 PLAN_FIELDS = ("args", "version", "country", "bitmap", "time", "ble")
+_EVIDENCE_CURRENT = object()
 HUB_CHANNEL = "6"
 HUB_QUIET_SECONDS = 16.0
 AIR_SILENT_SECONDS = 30.0
@@ -306,6 +307,10 @@ class NodeLink:
         self.notes = deque(maxlen=4)
         self.text = deque(maxlen=8)
         self.acks = {}
+        self._control_evidence, self._shared_requests = {}, {}
+        self._status_evidence = None
+        self._input_generation = _EVIDENCE_CURRENT
+        self._buffer_generation = None
         self.error = ""
         self.closed = False
         self.heard = self.said = clock()
@@ -449,7 +454,11 @@ class NodeLink:
             # Never deliver that old operation to the new recording's sink.
             return True
         if data:
-            self._take(data, now, metadata)
+            self._input_generation = generation
+            try:
+                self._take(data, now, metadata)
+            finally:
+                self._input_generation = _EVIDENCE_CURRENT
         if self._batch_at is not None and now - self._batch_at >= BATCH_SECONDS:
             self._flush()
         for rider in self.riders:
@@ -466,17 +475,26 @@ class NodeLink:
         if metadata is not None and (self._buffer or not data.endswith(b"\n") or data.count(b"\n") != 1):
             self._close(SILENT)
             return
+        generation = getattr(self.listener, "recording_generation", None) \
+            if self._input_generation is _EVIDENCE_CURRENT else self._input_generation
+        previous_generation = self._buffer_generation if self._buffer else generation
         buffer = self._buffer + data
         if b"\n" not in data:
             self._buffer = buffer if len(buffer) <= 4096 else b""
+            self._buffer_generation = previous_generation
             return
         lines = buffer.split(b"\n")
         self._buffer = lines.pop()
-        for line in lines:
+        self._buffer_generation = generation
+        for index, line in enumerate(lines):
+            old_generation = self._input_generation
+            self._input_generation = previous_generation if index == 0 else generation
             try:
                 self._line(line, now, metadata)
             except Exception:
                 faults.note("A node line")
+            finally:
+                self._input_generation = old_generation
 
     def _line(self, line, now, metadata=None):
         fields = parse(line)
@@ -503,6 +521,13 @@ class NodeLink:
 
     def _fields(self, fields, now, metadata=None):
         kind = fields[0]
+        evidence_generation = getattr(self.listener, "recording_generation", None) \
+            if self._input_generation is _EVIDENCE_CURRENT else self._input_generation
+        if kind in ("W", "B") and evidence_generation != getattr(self.listener, "recording_generation", None):
+            # A native line may begin in one read and finish after Stop/start.
+            # Its age field cannot repair that recording boundary: admission
+            # belongs to the generation that supplied the beginning of the line.
+            return
         priority = (metadata is not None and metadata.get("native_priority_order") is True and
                     self.transport.startswith("scout-gpio-") and metadata.get("transport") == self.transport)
         stamp = metadata.get("native_serialized_uptime_ms") if priority else None
@@ -525,6 +550,8 @@ class NodeLink:
             if hello is None:
                 self.bad += 1
             else:
+                if hello.get("state") != "run" or hello.get("plan") != (self.status or {}).get("plan"):
+                    self._status_evidence = None
                 identity = identity if identity and identity["factory"] == hello["id"] else None
                 if self.listener is not None and hasattr(self.listener, "greeting"):
                     self.listener.greeting(self, hello, identity)
@@ -573,6 +600,9 @@ class NodeLink:
                 self.listener.restarted(self)
         if kind == "A" and len(fields) == 5:
             self.acks[fields[2]] = (fields[3] == "ok", fields[4], now)
+            if fields[2] in ("PLAN", "START", "STOP"):
+                self._control_evidence[fields[2]] = (fields[3] == "ok", fields[4], now, seq,
+                                                    evidence_generation)
             self.ready = True
             if self.listener is not None:
                 self.listener.answered(self, fields[2], fields[3] == "ok", fields[4])
@@ -601,7 +631,7 @@ class NodeLink:
                 else:
                     record["position_unknown"] = True
             record["heard"], record["air"] = now - record["age_ms"] / 1000.0, self.AIR
-            generation = getattr(self.listener, "recording_generation", None)
+            generation = evidence_generation
             if generation != self._batch_generation:
                 self._wifi, self._ble, self._batch_at = [], [], None
                 self._batch_generation = generation
@@ -616,6 +646,7 @@ class NodeLink:
                 self.bad += 1
                 return
             self.status = status
+            self._status_evidence = (now, seq, evidence_generation)
             if self.listener is not None:
                 self.listener.heard(self, status["plan"], status["state"])
         elif kind == "L" and len(fields) >= 3:
@@ -761,6 +792,49 @@ class NodeManager:
         self._thread = None
         self._scout_generation = 0
         self._scout_connecting = False
+        from quartermaster.nodes.shared_channels import SharedChannels
+        self._shared_channels = SharedChannels(self)
+
+    def channel_participants(self, owner):
+        """Cached accepted native-node plan receipts, never RF-completion claims."""
+        with self.lock:
+            return self._shared_channels.snapshot(owner)
+
+    def channel_independent_count(self, owner):
+        """Fresh running Wi-Fi nodes outside exact host sharing; no remembered devices."""
+        with self.lock:
+            return self._shared_channels.independent_count(owner)
+
+    def begin_channel_shares(self, owner):
+        with self.lock:
+            return self._shared_channels.begin(owner)
+
+    def renew_channel_shares(self, ticket):
+        with self.lock:
+            return self._shared_channels.renew(ticket)
+
+    def stage_channel_shares(self, ticket, shares, generation):
+        with self.lock:
+            if not self._shared_channels.stage(ticket, shares, generation):
+                return False
+            self._replan()
+            return True
+
+    def commit_channel_shares(self, ticket, generation, replacement_frequencies=()):
+        """Reduce node shares only after the caller supplies replacement receipts."""
+        with self.lock:
+            if not self._shared_channels.commit(ticket, generation, replacement_frequencies):
+                return False
+            self._replan()
+            return True
+
+    def release_channel_shares(self, ticket):
+        with self.lock:
+            if ticket is not self._shared_channels.ticket:
+                return False
+            self._shared_channels.clear()
+            self._replan()
+            return True
 
     def connect_scout(self, connector):
         """Explicit worker-only connection through an accepted experimental profile.
@@ -1192,6 +1266,7 @@ class NodeManager:
 
     def _replan(self):
         """Share the channels again if who is in use, their Bluetooth or the country changed. Call with the lock."""
+        self._shared_channels.expire()
         self._follow_hub()
         members = self._members()
         air = frozenset(node_id for node_id in members if node_id not in self.links)
@@ -1199,7 +1274,7 @@ class NodeManager:
         nodes = tuple((node_id, self.scan_capabilities(node_id),
                        self._entry(node_id)["ble"] and self.ble) for node_id in members)
         additive = frozenset(node_id for node_id in members if self._link(node_id).additive)
-        key = (self.country, nodes, self.bands, air, relayed, additive)
+        key = (self.country, nodes, self.bands, air, relayed, additive, self._shared_channels.revision)
         if key == self._key:
             return
         self._key = key
@@ -1216,6 +1291,7 @@ class NodeManager:
         for group in groups:
             plans.update(planner.make(self.country, group, self.plans, self.version + 1,
                                       bands=self.bands, slow=air, relayed=relayed))
+        plans = self._shared_channels.apply(plans, self.version + 1)
         if any(plan.version == self.version + 1 for plan in plans.values()):
             self.version += 1
         self.plans = plans
@@ -1231,11 +1307,15 @@ class NodeManager:
             if link is None or only not in (None, node_id):
                 continue
             if self.given.get(node_id) != plan.version and self.refused.get(node_id) != plan.version:
-                link.send("PLAN", *planner.arguments(plan))
+                if link.send("PLAN", *planner.arguments(plan)):
+                    link._shared_requests["PLAN"] = (plan.version, self.recording_generation, now)
+                    link._control_evidence.pop("PLAN", None)
                 self.given[node_id] = plan.version
             if node_id not in self.started:
                 if node_id in self.links:
-                    link.send("START")
+                    if link.send("START"):
+                        link._shared_requests["START"] = (plan.version, self.recording_generation, now)
+                        link._control_evidence.pop("START", None)
                 self.started.add(node_id)
             self.nudged[node_id] = now
         self._run_hub(True)
@@ -1305,6 +1385,8 @@ class NodeManager:
     def restarted(self, link):
         """The node counts its lines from 0 again. A hub has then lost its role and is made a hub again."""
         with self.lock:
+            link._control_evidence.clear()
+            link._status_evidence = None
             if link is self.hub_link:
                 self.hub_ok = self.hub_run = False
                 self.hub_said = None
@@ -1386,7 +1468,12 @@ class NodeManager:
         inner[0] = inner[0][1:]
         fresh = air.hello is None or not air.up(now)
         air.heard = now
-        air._fields(inner, now, metadata)
+        previous_generation = air._input_generation
+        air._input_generation = hub._input_generation
+        try:
+            air._fields(inner, now, metadata)
+        finally:
+            air._input_generation = previous_generation
         if fresh:
             with self.lock:
                 self._replan()

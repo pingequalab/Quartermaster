@@ -541,6 +541,13 @@ class AdapterScanner:
                 return []
             self.active_policy = self.scan_adapter.get("scan_policy", "auto")
             self.active_bands = list(self.scan_adapter.get("scan_bands", self.scan_adapter.get("bands", [])))
+            if source.get("shared_scan") is True and self.active_policy == "shared-idle":
+                # An empty assigned share is idle, never an unrestricted request.
+                # Bound the loop without recording a completed scan or an error.
+                self.active_bands = []
+                self.halt.wait(.25)
+                self.last_scan_outcome = "cancelled" if self.halt.is_set() else "unverified"
+                return []
             result = self._scan()
             succeeded = getattr(plan, "succeeded", None) if "scan_selection" in source else None
             if succeeded is not None and not self.halt.is_set():
@@ -550,8 +557,16 @@ class AdapterScanner:
             self.last_scan_outcome = self._scan_outcome
             return result
         except Exception as exc:
+            if source.get("shared_scan") is True and getattr(exc, "shared_scan_pending", False) is True:
+                # Ownership handoff is a wait, not a failed physical scan.
+                self.active_policy, self.active_bands = "shared-waiting", []
+                self.halt.wait(.25)
+                self.last_scan_outcome = "cancelled" if self.halt.is_set() else "unverified"
+                return []
             self.last_scan_outcome = "error"
-            if "scan_selection" in source:
+            if source.get("shared_scan") is True:
+                self.active_policy, self.active_bands = "shared-pending", []
+            elif "scan_selection" in source:
                 self.active_policy = "popular-pending" if source.get("channel_priority") == "popular" else "selected-pending"
                 self.active_bands = []
             if plan is not None:
@@ -1031,12 +1046,13 @@ class WifiFleet:
             try:
                 networks = scanner.scan()
                 scanned = True
-                if self.performance is not None:
+                idle = getattr(scanner, "active_policy", "auto") in ("shared-idle", "shared-waiting")
+                if self.performance is not None and not idle:
                     self.performance.sweep(scanner.adapter, self.clock() - began, True,
                                            outcome=getattr(scanner, "last_scan_outcome", "unverified"))
                 failures = 0
                 scanner.last_error = ""
-                if not gone.is_set():
+                if not gone.is_set() and not idle:
                     self.sink(networks, scanner.adapter)
                 gone.wait(self.interval + self.spacing.get(scanner.interface, 0.0))
             except Exception as exc:
