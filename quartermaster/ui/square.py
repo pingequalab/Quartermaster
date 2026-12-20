@@ -747,7 +747,7 @@ class SquareUI:
                   bottom=self.bottom - self.row)
         active, y = files[screen.index], self.bottom - self.row
         tag, color = ("REC", RED) if active["active"] else ("AIR", GOLD) if active.get("aircraft") else \
-            ("MESH", CYAN) if active.get("mesh") else ("", GOLD)
+            ("MESH", CYAN) if active.get("mesh") else ("LOCAL", AMBER) if active.get("local") else ("", GOLD)
         x = 5 + (c.text((5, y), tag, self.small, color) + 8 if tag else 0)
         x += c.text((x, y), screens.size_text(active["size"]), self.small, GOLD) + 8
         if not active["active"]:

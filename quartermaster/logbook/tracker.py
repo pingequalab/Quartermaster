@@ -133,12 +133,13 @@ class Tracker:
         self.security = {}
         self.sightings = 0
 
-    def observe(self, kind, mac, rssi, now, fix=None, **fields):
+    def observe(self, kind, mac, rssi, now, fix=None, *, time_span=False, **fields):
         """Record one sighting and return (device, is_new, reason).
 
         reason says why the sighting earns a log row: "new", "stronger", "weaker" or "moved".
         It is None when the sighting adds nothing, or when there is no usable fix. With extremes, there is no
-        "moved", and "weaker" means weaker than any logged sighting that may stand for the far edge."""
+        "moved", and "weaker" means weaker than any logged sighting that may stand for the far edge.
+        With time_span, retain the earliest/latest timestamps when local reports arrive out of order."""
         key = (kind, mac)
         with self.lock:
             device = self.devices.pop(key, None)
@@ -158,7 +159,11 @@ class Tracker:
                     label = fields.get("security") or "OPEN"
                     self.security[label] = self.security.get(label, 0) + 1
             self.devices[key] = device
-            device.last_seen = now
+            if time_span:
+                device.first_seen = min(device.first_seen, now)
+                device.last_seen = max(device.last_seen, now)
+            else:
+                device.last_seen = now
             device.sightings += 1
             self.sightings += 1
             device.rssi = rssi

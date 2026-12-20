@@ -691,6 +691,21 @@ def test_the_hat_logs_tell_an_aircraft_log_from_a_wardrive_and_say_when_an_uploa
     assert ("AIR", gfx.GOLD) in found and ("waiting", gfx.AMBER) in found and ("refused", gfx.RED) not in found
 
 
+@pytest.mark.parametrize("suffix", ["summary.csv", "nofix.csv"])
+def test_the_hat_marks_local_recordings_and_omits_the_upload_action(app, monkeypatch, suffix):
+    app.logs_dir.mkdir(parents=True, exist_ok=True)
+    (app.logs_dir / ("quartermaster_20261118-110640." + suffix)).write_text("MAC\n")
+    app.open("Logs")
+    found = [(text, fill) for text, _, _, fill in on_hat(app, monkeypatch)]
+    assert ("LOCAL", gfx.AMBER) in found
+    assert "U" not in {key for key, _ in app.screen.hints(app)}
+    assert app.compose().size == (app.display.width, app.display.height)
+    monkeypatch.setattr(app, "is_active_log", lambda path: True)
+    app.stale()
+    found = [(text, fill) for text, _, _, fill in on_hat(app, monkeypatch)]
+    assert ("REC", gfx.RED) in found and ("LOCAL", gfx.AMBER) not in found
+
+
 def test_up_scrolls_a_long_question_back_at_once_however_far_down_was_pressed(app, drawn):
     app.confirm("Delete this log?", "The file is removed from this device. Sites that already have it keep their "
                 "copy. " * 6, "Delete", lambda: None, danger=True)

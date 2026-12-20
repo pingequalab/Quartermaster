@@ -589,6 +589,8 @@ class App:
         if self.wardriving and self.drive.waiting:
             return ui_message("%s No GPS fix yet, so nothing is logged.") % stops
         if self.wardriving and self.drive.log_path is None and not any(self.companions_heard()):
+            if getattr(self.drive, "_local_log", None) is not None:
+                return "%s %s." % (stops, ui_message("Local records without GPS are never uploaded"))
             return ui_message("%s Nothing has been logged yet.") % stops
         return saved
 

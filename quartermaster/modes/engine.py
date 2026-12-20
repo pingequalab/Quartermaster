@@ -15,9 +15,9 @@ import time
 from quartermaster.aircraft import adsb, hackrf
 from quartermaster.alerts.drive_watch import DriveWatch
 from quartermaster.logbook import recovery, unlocated, wigle
-from quartermaster.logbook.gnss import gps_epoch
+from quartermaster.logbook.gnss import STALE_SECONDS, gps_epoch
 from quartermaster.logbook.positions import FixIndex
-from quartermaster.logbook.timed_position import LATEST, OLDEST, TimedPositions, timed
+from quartermaster.logbook.timed_position import LATEST, OLDEST, TimedPositions, finite, observation_time, timed
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.lora import mesh, sx1262
@@ -1409,7 +1409,7 @@ class Wardrive:
                 self._refused(exc)
                 return False
 
-    def _local_seen(self, device, rssi, epoch, fix):
+    def _local_seen(self, device, rssi, epoch, fix, observed_at=None):
         """Optional local persistence; never change the tracker state used to earn WiGLE rows."""
         if self.log_without_fix == "off" or device.ignored or self.state != "running":
             return
@@ -1433,7 +1433,8 @@ class Wardrive:
                     self._saving.release()
         if fix is not None or self.log_without_fix != "rows":
             return
-        if device.local_at is not None and epoch - device.local_at < self.tracker.relog_seconds and \
+        observed_at = self.node_clock() if observed_at is None else observed_at
+        if device.local_at is not None and observed_at - device.local_at < self.tracker.relog_seconds and \
                 rssi - device.local_best < self.tracker.rssi_step and device.local_worst - rssi < self.tracker.rssi_step:
             return
         try:
@@ -1447,7 +1448,7 @@ class Wardrive:
                 _settle(self.logs)
             self._local_writer.write_row(unlocated.Writer.row(device, rssi, epoch))
             self.local_rows += 1
-            device.local_at = epoch
+            device.local_at = observed_at if device.local_at is None else max(device.local_at, observed_at)
             device.local_best = rssi if device.local_best is None else max(device.local_best, rssi)
             device.local_worst = rssi if device.local_worst is None else min(device.local_worst, rssi)
         except OSError as exc:
@@ -1602,10 +1603,39 @@ class Wardrive:
             return None, None
         return self._scout_positions.place(record, self.node_clock())
 
+    def _local_epoch(self, sample, fallback):
+        """Local receipt time from a recent GPS clock, even after its position becomes too old."""
+        if not sample.get("utc"):
+            return fallback
+        stamp, age = gps_epoch(sample, None), sample.get("age_seconds")
+        if stamp is not None and stamp >= wigle.MIN_EPOCH and finite(age) and 0 <= age <= STALE_SECONDS:
+            return stamp + age
+        return self.clock()
+
+    def _local_timing(self, record, now, when, fix, arrived):
+        """Date local sightings without allowing UTC corrections to change relog spacing."""
+        observed = None
+        if fix is None:
+            when = now
+        if timed(record):
+            observed = observation_time(record, arrived)
+            if observed is not None and fix is None:
+                # Timing can be valid before GPS has any usable history. A verified
+                # interval still dates a local row; an unset UTC clock stays unset.
+                when = now + observed - arrived if now >= wigle.MIN_EPOCH else now
+        elif not record.get("position_unknown"):
+            lag = record.get("lag")
+            if finite(lag) and lag >= 0:
+                observed = arrived - lag
+                if fix is None and now >= wigle.MIN_EPOCH:
+                    when = now - lag
+        return when, arrived if observed is None else observed
+
     def _wifi_sink(self, networks, adapter):
         began = time.monotonic()
-        _, now, fix = self._position()
+        sample, now, fix = self._position()
         arrived = self.node_clock()
+        local_now = self._local_epoch(sample, now) if self.log_without_fix != "off" else now
         min_rssi = self.cfg.get("min_rssi", -100)
         watch = self.watch
         if watch is not None:
@@ -1617,8 +1647,11 @@ class Wardrive:
                 if history is None and fix is not None and net.get("lag") is not None:
                     history = self._placement_index()
                 when, place = self._placed(net, now, fix, history, arrived)
+                observed = None
+                if self.log_without_fix != "off":
+                    when, observed = self._local_timing(net, local_now, when, place, arrived)
                 if not self._before_fix(net, arrived):
-                    outcome, new = self._wifi_seen(net, when, place, min_rssi)
+                    outcome, new = self._wifi_seen(net, when, place, min_rssi, observed)
                     counts[outcome] = counts.get(outcome, 0) + 1
                     counts["new"] = counts.get("new", 0) + int(new)
                 else:
@@ -1633,7 +1666,7 @@ class Wardrive:
             source = {"interface": "monitor-pool", "monitor_pool": True, "external": True}
         self.performance.batch(source, counts, time.monotonic() - began)
 
-    def _wifi_seen(self, net, now, fix, min_rssi):
+    def _wifi_seen(self, net, now, fix, min_rssi, observed_at=None):
         if net["rssi"] < min_rssi or (self._bands and net["band"] not in self._bands):
             return "filtered", False
         if not net["ssid"] and not self.cfg.get("log_hidden", True):
@@ -1647,8 +1680,8 @@ class Wardrive:
             device, new, reason = self.tracker.observe(
                 WIFI, net["bssid"], net["rssi"], now, fix, name=net["ssid"], security=net["security"],
                 capabilities=net["capabilities"], channel=net["channel"], frequency=net["frequency"],
-                band=net["band"], ignored=ignored, previous_name=previous)
-            self._local_seen(device, net["rssi"], now, fix)
+                band=net["band"], ignored=ignored, previous_name=previous, time_span=self.log_without_fix != "off")
+            self._local_seen(device, net["rssi"], now, fix, observed_at)
             if reason:
                 self._log(WIFI, _record(device), net["rssi"], fix, now)
             elif fix is None:
@@ -1715,8 +1748,9 @@ class Wardrive:
                         watch.offer_ble(item)
                     except Exception:
                         faults.note("Drive alerts, Bluetooth")
-        _, now, fix = self._position()
+        sample, now, fix = self._position()
         arrived = self.node_clock()
+        local_now = self._local_epoch(sample, now) if self.log_without_fix != "off" else now
         include_random = self.cfg.get("ble_random", True)
         min_rssi = self.cfg.get("min_rssi", -100)
         history = None
@@ -1725,8 +1759,12 @@ class Wardrive:
                 if history is None and fix is not None and item.get("lag") is not None:
                     history = self._placement_index()
                 when, place = self._placed(item, now, fix, history, arrived)
+                observed = None
+                if self.log_without_fix != "off":
+                    when, observed = self._local_timing(item, local_now, when, place, arrived)
                 early = self._before_fix(item, arrived)
-                self._ble_seen(item, last_rssi, when, place, include_random, min_rssi, early, admitted=True)
+                self._ble_seen(item, last_rssi, when, place, include_random, min_rssi, early, admitted=True,
+                               observed_at=observed)
             except Exception:
                 faults.note("Logging a Bluetooth device")
 
@@ -1739,7 +1777,7 @@ class Wardrive:
             watch.offer_ble(item)
         return True
 
-    def _ble_seen(self, item, last_rssi, now, fix, include_random, min_rssi, early, *, admitted=False):
+    def _ble_seen(self, item, last_rssi, now, fix, include_random, min_rssi, early, *, admitted=False, observed_at=None):
         if not admitted and not self._ble_admit(item, last_rssi):
             return
         mac = item["address"]
@@ -1752,8 +1790,9 @@ class Wardrive:
             device, _, reason = self.tracker.observe(
                 kind, mac, item["rssi"], now, fix, name=name, extra=min(manufacturer) if manufacturer else None,
                 capabilities="Misc [BT]" if kind == BT else "Misc [LE]",
-                ignored=mac in self.ignore_macs or (name and name in self.ignore_names))
-            self._local_seen(device, item["rssi"], now, fix)
+                ignored=mac in self.ignore_macs or (name and name in self.ignore_names),
+                time_span=self.log_without_fix != "off")
+            self._local_seen(device, item["rssi"], now, fix, observed_at)
             if reason:
                 self._log(kind, _record(device), item["rssi"], fix, now)
 

@@ -2,6 +2,7 @@
 import csv
 import errno
 import io
+import math
 from pathlib import Path
 import threading
 from types import SimpleNamespace
@@ -375,6 +376,178 @@ def test_unset_clock_leaves_time_empty_but_does_not_invent_coordinates(drives):
     drive.stop()
     assert read(drive.local_paths[0])[0]["FirstSeen"] == ""
     assert read(drive.status()["local_log"])[0]["FirstSeen"] == ""
+
+
+@pytest.mark.parametrize("initial,repaired", [(NOW, NOW - 86400), (NOW, NOW + 86400), (10, NOW)])
+@pytest.mark.parametrize("radio", ["wifi", "ble"])
+def test_local_relog_uses_elapsed_observation_time_across_clock_repairs(drives, initial, repaired, radio):
+    drive, now, _ = drives("rows")
+    elapsed = [100.0]
+    drive.node_clock = lambda: elapsed[0]
+
+    def hear():
+        if radio == "wifi":
+            drive._wifi_sink([net()], ADAPTER)
+        else:
+            drive._node_ble([delayed_ble(1, 0)])
+
+    now[0] = initial
+    hear()
+    elapsed[0], now[0] = 101.0, repaired
+    hear()
+    assert drive.local_rows == 1  # A UTC correction is not thirty seconds of observation time.
+    elapsed[0], now[0] = 130.0, repaired + 29
+    hear()
+    assert drive.local_rows == 2  # Moving UTC backward cannot suppress the next timed row.
+    drive.stop()
+    assert len(read(drive.local_paths[0])) == 2
+
+
+@pytest.mark.parametrize("mode", ["summary", "rows"])
+@pytest.mark.parametrize("radio", ["wifi", "ble"])
+def test_timed_nodes_without_gps_history_keep_observation_time(drives, mode, radio):
+    drive, now, _ = drives(mode)
+    elapsed = [120.0]
+    drive.node_clock = lambda: elapsed[0]
+    record = dict(net() if radio == "wifi" else delayed_ble(1, 0),
+                  observation_oldest_monotonic=109.8, observation_latest_monotonic=110.2,
+                  observation_uncertainty_ms=400)
+
+    def hear():
+        if radio == "wifi":
+            drive._wifi_sink([record], ADAPTER)
+        else:
+            drive._node_ble([record])
+
+    now[0] = NOW + 20
+    hear()
+    elapsed[0], now[0] = 145.0, NOW + 45
+    hear()  # Repeated delivery of the same bounded observation does not earn another local row.
+    drive.stop()
+    summary = read(drive.status()["local_log"])[0]
+    assert summary["FirstSeen"] == summary["LastSeen"] == "2026-01-01 00:00:10"
+    assert summary["StrongestLatitude"] == summary["WeakestLongitude"] == ""
+    assert not drive.log_paths and uploads.log_paths(drive.logs) == []
+    if mode == "rows":
+        assert drive.local_rows == 1
+        assert read(drive.local_paths[0])[0]["FirstSeen"] == "2026-01-01 00:00:10"
+
+
+@pytest.mark.parametrize("change", [
+    {"observation_oldest_monotonic": None}, {"observation_latest_monotonic": math.nan},
+    {"observation_latest_monotonic": math.inf}, {"observation_oldest_monotonic": True},
+    {"observation_oldest_monotonic": 111.0}, {"observation_latest_monotonic": 121.0},
+    {"observation_oldest_monotonic": 70.0, "observation_latest_monotonic": 70.4},
+    {"observation_uncertainty_ms": -1}, {"observation_uncertainty_ms": 50},
+    {"observation_uncertainty_ms": 1001}, {"position_unknown": True},
+])
+def test_invalid_scout_intervals_cannot_convert_local_observation_time(drives, change):
+    drive, now, _ = drives("rows")
+    drive.node_clock = lambda: 120.0
+    now[0] = NOW + 20
+    record = dict(net(), observation_oldest_monotonic=109.8, observation_latest_monotonic=110.2,
+                  observation_uncertainty_ms=400)
+    record.update(change)
+    drive._wifi_sink([record], ADAPTER)
+    drive.stop()
+    assert not drive.log_paths
+    assert read(drive.local_paths[0])[0]["FirstSeen"] == "2026-01-01 00:00:20"
+
+
+def test_timed_local_observation_does_not_invent_utc_with_unset_clock(drives):
+    drive, now, _ = drives("rows")
+    drive.node_clock = lambda: 120.0
+    now[0] = 10
+    drive._wifi_sink([dict(net(), observation_oldest_monotonic=109.8,
+                          observation_latest_monotonic=110.2, observation_uncertainty_ms=400)], ADAPTER)
+    drive.stop()
+    assert read(drive.local_paths[0])[0]["FirstSeen"] == ""
+    assert read(drive.status()["local_log"])[0]["FirstSeen"] == ""
+
+
+@pytest.mark.parametrize("mode", ["summary", "rows"])
+@pytest.mark.parametrize("radio", ["wifi", "ble"])
+def test_delayed_local_observations_preserve_summary_time_span(drives, mode, radio):
+    drive, now, _ = drives(mode, relog_seconds=5)
+    now[0] = NOW + 20
+
+    def hear(lag, rssi):
+        if radio == "wifi":
+            drive._wifi_sink([dict(net(rssi=rssi), lag=lag)], ADAPTER)
+        else:
+            drive._node_ble([dict(delayed_ble(1, lag), rssi=rssi)])
+
+    hear(0, -60)
+    now[0] += 1
+    hear(11, -40)  # The older stronger sighting still earns its own local row.
+    hear(0, -40)  # That late row must not move the relog timer backward.
+    drive.stop()
+    summary = read(drive.status()["local_log"])[0]
+    assert summary["FirstSeen"] == "2026-01-01 00:00:10"
+    assert summary["LastSeen"] == "2026-01-01 00:00:21"
+    assert summary["StrongestTime"] == "2026-01-01 00:00:10"
+    assert summary["Sightings"] == "3"
+    if mode == "rows":
+        assert drive.local_rows == 2
+
+
+@pytest.mark.parametrize("age", [5.0, 5.01, 7.0, 10.0, 10.01])
+@pytest.mark.parametrize("host", [10, NOW + 15])
+@pytest.mark.parametrize("radio", ["wifi", "ble"])
+def test_local_timestamp_across_gps_position_and_clock_age_boundaries(drives, age, host, radio):
+    drive, now, fix = drives("rows")
+    now[0] = host
+    drive.node_clock = lambda: 100.0 + age
+    fix[0] = dict(FIX, utc="2026-01-01T00:00:00Z", age_seconds=age)
+    if age > 10:
+        # The receiver removes UTC along with position once its snapshot is stale.
+        fix[0].pop("utc")
+        fix[0]["valid"] = False
+    if radio == "wifi":
+        drive._wifi_sink([net()], ADAPTER)
+    else:
+        drive._node_ble([delayed_ble(1, 0)])
+    drive.stop()
+    if age <= 5:
+        rows = list(csv.DictReader(drive.log_path.read_text().splitlines()[1:]))
+        assert rows[0]["FirstSeen"] == "2026-01-01 00:00:00"  # Positioned timestamps stay unchanged.
+        assert not drive.local_paths
+    else:
+        expected = engine._utc(NOW + age if age <= 10 else host)
+        assert read(drive.local_paths[0])[0]["FirstSeen"] == expected
+        assert not drive.log_paths
+
+
+@pytest.mark.parametrize("age", [3.0, 7.0])
+@pytest.mark.parametrize("host", [10, NOW + 7])
+@pytest.mark.parametrize("radio", ["wifi", "ble"])
+@pytest.mark.parametrize("kind", ["timed", "lag"])
+def test_delayed_local_rows_subtract_lag_once_from_gps_receipt_time(drives, age, host, radio, kind):
+    drive, now, fix = drives("rows")
+    now[0] = host
+    drive.node_clock = lambda: 100.0 + age
+    fix[0] = dict(FIX, utc="2026-01-01T00:00:00Z", age_seconds=age)
+    record = dict(net() if radio == "wifi" else delayed_ble(1, 1), lag=1)
+    if kind == "timed":
+        record.update(observation_oldest_monotonic=99.0 + age, observation_latest_monotonic=99.0 + age,
+                      observation_uncertainty_ms=0)
+    if radio == "wifi":
+        drive._wifi_sink([record], ADAPTER)
+    else:
+        drive._node_ble([record])
+    drive.stop()
+    assert not drive.log_paths  # The delayed event precedes the first known usable interval.
+    assert read(drive.local_paths[0])[0]["FirstSeen"] == engine._utc(NOW + age - 1)
+
+
+@pytest.mark.parametrize("age", [True, None, -1, 10.01, math.nan, math.inf, "7"])
+@pytest.mark.parametrize("host", [10, NOW + 20])
+def test_untrusted_gps_age_uses_host_clock_only_for_local_time(drives, age, host):
+    drive, now, _ = drives("rows")
+    now[0] = host
+    sample = dict(FIX, utc="2026-01-01T00:00:00Z", age_seconds=age)
+    assert drive._local_epoch(sample, NOW) == host
+    assert drive._local_epoch(dict(sample, utc="malformed", age_seconds=7), NOW) == host
 
 
 def test_discard_removes_every_local_part_and_summary(drives, monkeypatch):

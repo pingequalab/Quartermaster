@@ -45,6 +45,10 @@ first unlocated sighting is recorded. Later ones earn another row after
 **Log when signal changes**. Movement cannot be evaluated without coordinates.
 This state is separate from WiGLE relogging: local rows cannot suppress a valid
 GPS row. Minimum signal, hidden-network and ignore-list filters still apply.
+Time-based local relogging follows elapsed observation time, so setting or
+correcting the device clock cannot add an immediate duplicate or postpone the
+next row. Delayed reports retain the earliest and latest observed times in the
+summary even when they arrive out of order.
 
 When GPS becomes usable, new positioned observations go into the ordinary
 `.wigle.csv` under the same recording name. Earlier unlocated observations are
@@ -58,6 +62,14 @@ usable GPS. A delayed sighting from before the first fix or a known GPS gap stay
 local, even if GPS is locked when the report arrives. A sighting outside the bounded
 position history also stays local. Valid delayed sightings from covered periods keep
 their normal position handling. This does not change node scanning or the GPS connection.
+A verified Scout time interval can also date a local observation when there is
+no GPS history. Invalid, unknown or expired intervals do not receive a converted
+observation time; they retain the report time, and an unset clock still leaves
+the timestamp empty.
+While a recent GPS clock remains available, local timestamps include the age of
+that clock reading. A position becoming too old for WiGLE does not move local
+observation times backward. Once GPS time is no longer trustworthy, local rows
+use the device clock and leave the timestamp empty if it is unset.
 
 ## Uploads and persistence
 

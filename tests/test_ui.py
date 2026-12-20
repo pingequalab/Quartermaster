@@ -1217,6 +1217,45 @@ def test_a_wardrive_with_a_fix_and_no_log_yet_is_never_called_saved(tmp_path, dr
     assert "The wardrive stops. Nothing has been logged yet." in text and "saved" not in text
 
 
+@pytest.mark.parametrize("mode", ["summary", "rows"])
+@pytest.mark.parametrize("profile,side", [("cardputer", None), ("st7735-128", 128), ("st7789-240", 240)])
+def test_local_only_recording_is_identified_without_promising_uploads_in_end_dialogs(
+        tmp_path, monkeypatch, mode, profile, side):
+    monkeypatch.setattr(Display, "profile", profile)
+    if side is not None:
+        monkeypatch.setattr(Display, "width", side, raising=False)
+        monkeypatch.setattr(Display, "height", side, raising=False)
+    monkeypatch.setattr(Fleet, "found", networks(1))
+    app = make_app(tmp_path, fix=NO_FIX, log_without_fix=mode)
+    app.start_wardrive(ask=False)
+    assert app.wardriving and app.drive.log_path is None and app.drive.status()["local_log"]
+    assert app.drive.local_rows == (1 if mode == "rows" else 0)
+    for ask, action in ((app.ask_stop_wardrive, "The wardrive stops."),
+                        (app.toggle_recon, "The wardrive stops and Recon starts."),
+                        (app.ask_quit, "The scan stops.")):
+        ask()
+        assert isinstance(app.screen, screens.Confirm)
+        assert app.screen.words == action + " Local records without GPS are never uploaded."
+        assert all(text not in app.screen.words for text in ("Nothing has been logged", "sent to", "saved"))
+        if side is not None:
+            assert app.compose().size == (side, side)
+        app.pop()
+    app.stop_wardrive()
+    assert app.drive.status()["local_log"] and app.sent == []
+    assert app.cfg["log_without_fix"] == mode
+
+
+@pytest.mark.parametrize("mode", ["off", "summary", "rows"])
+def test_no_sightings_without_gps_do_not_promise_a_saved_recording(tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(Fleet, "found", [])
+    app = make_app(tmp_path, fix=NO_FIX, log_without_fix=mode)
+    app.start_wardrive(ask=False)
+    app.ask_stop_wardrive()
+    expected = "No GPS fix yet, so nothing is logged." if mode == "off" else "Nothing has been logged yet."
+    assert app.screen.words == "The wardrive stops. " + expected
+    assert not app.drive.status()["local_log"]
+
+
 @pytest.fixture
 def ports_let_go():
     yield
