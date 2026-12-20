@@ -132,6 +132,8 @@ Press **L** on the menu. The line over the list of logs says how the uploads sta
 | An individual log's details, **Upload this log** or **Retry this log** | Queue only that file. Retry is shown for a refused entry; confirmed receipts stay confirmed. |
 | **Sites > Upload all saved** or the saved wardrive summary's **Upload now** | Queue all eligible saved files, as on Logs > All. |
 
+A list containing only LOCAL records shows the local-recording explanation and has no Upload action. In a mixed All list, Upload all saved remains available even with a LOCAL row highlighted; LOCAL records are still excluded.
+
 Press **S** for **Sites**. Each site shows:
 
 - **NO KEY**, **KEY SAVED** or **KEY REFUSED**,

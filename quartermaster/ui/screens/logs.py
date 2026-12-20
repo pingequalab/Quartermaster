@@ -127,8 +127,12 @@ class Logs(Screen, ListMixin):
         if not files:
             return [("Tab", ui_message("Type")), ("S", ui_message("Sites")), ("Esc", ui_message("Back"))]
         self.clamp(len(files), self.VISIBLE)
-        send = [("U", ui_message("Upload all saved"))] if self.kind == "all" else \
-            [] if files[self.index].get("local") else [("U", ui_message("Upload this log"))]
+        send = []
+        if self.kind == "all":
+            if any(not entry.get("local") for entry in files):
+                send = [("U", ui_message("Upload all saved"))]
+        elif not files[self.index].get("local"):
+            send = [("U", ui_message("Upload this log"))]
         return [("OK", ui_message("Details"))] + send + [("Tab", ui_message("Type")), ("S", ui_message("Sites")), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
@@ -193,7 +197,7 @@ class Logs(Screen, ListMixin):
         if key == "ENTER" and files:
             app.push(LogDetail(files[self.index]))
         elif key == "U" and files:
-            if self.kind == "all":
+            if self.kind == "all" and any(not entry.get("local") for entry in files):
                 app.upload_now()
             else:
                 upload_entry(app, files[self.index])

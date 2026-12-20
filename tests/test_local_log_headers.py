@@ -3,6 +3,7 @@
 import pytest
 
 from quartermaster.logbook import wigle
+from quartermaster.online import uploads
 from quartermaster.ui import gfx, screens
 from quartermaster.ui.screens.base import TOP
 from quartermaster.ui.screens.uploads import headline
@@ -50,7 +51,7 @@ def rendered(app, monkeypatch):
 def test_local_only_header_uses_full_width_without_upload_labels(tmp_path, monkeypatch, kind, configured, suffix):
     app = make_app(tmp_path, keys=KEYS if configured else None)
     try:
-        save_local(app, suffix)
+        path = save_local(app, suffix)
         app.push(screens.Logs(kind))
         assert app.upload_status()["files"] == 0  # Local files remain excluded from upload accounting.
         image, found, header = rendered(app, monkeypatch)
@@ -61,6 +62,9 @@ def test_local_only_header_uses_full_width_without_upload_labels(tmp_path, monke
         assert row[0] == (8, TOP - 2) and 8 <= row[2][0] <= row[2][1] <= 312
         assert any(text == "LOCAL" for _, text, _ in found)
         assert not any(key == "U" for key, _ in app.screen.hints(app))
+        assert path not in app.uploader.logs() and uploads.sites(path.name) == ()
+        detail = screens.LogDetail(app.screen.files(app)[0])
+        assert not any(key == "U" for key, _ in detail.hints(app))
         assert app.screen.VISIBLE == 6 and app.screen.LIST_TOP == TOP + 24
         image.save(tmp_path / (kind + "-local.png"))
     finally:
@@ -82,14 +86,17 @@ def test_normal_and_mixed_lists_keep_the_existing_upload_header(
         status = app.upload_status()
         for index, entry in enumerate(app.screen.files(app)):
             app.screen.index = index
-            send = "" if entry.get("local") else "Press U to send"
-            expected = headline(status, app.uploader.clock(), send)[0] if kind == "all" else \
+            expected = headline(status, app.uploader.clock(), "Press U to send")[0] if kind == "all" else \
                 "WiGLE + WDGWars + Wardrift"
             _, found, header = rendered(app, monkeypatch)
             assert header == [expected, "Automatic" if automatic else "Manual"]
             assert LOCAL not in header
             assert {"WiGLE", "WDG", "DRIFT"}.issubset({text for _, text, _ in found})
-            assert any(key == "U" for key, _ in app.screen.hints(app)) is not bool(entry.get("local"))
+            expected_send = [("U", "Upload all saved")] if kind == "all" else \
+                [] if entry.get("local") else [("U", "Upload this log")]
+            assert [(key, label) for key, label in app.screen.hints(app) if key == "U"] == expected_send
+            if entry.get("local"):
+                assert entry["path"] not in app.uploader.logs() and uploads.sites(entry["name"]) == ()
     finally:
         app.shutdown()
 
@@ -105,6 +112,7 @@ def test_active_local_recording_keeps_local_header_and_rec_badge(tmp_path, monke
         _, found, header = rendered(app, monkeypatch)
         assert header == [LOCAL] and any(text == "REC" for _, text, _ in found)
         assert not any(key == "U" for key, _ in app.screen.hints(app))
+        assert app.upload_status()["files"] == 0 and path not in app.uploader.logs()
     finally:
         app.shutdown()
 

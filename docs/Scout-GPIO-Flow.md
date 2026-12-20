@@ -248,6 +248,9 @@ manager can recover an unexpected terminal GPIO transport failure in Wardrive or
 still be configured and the same recording must still own it. A failed first connection or an absent cap
 does not start automatic recovery. The manager owns one recovery worker. Opening My nodes, Connection
 status or GPIO link only reads its cached progress and never starts another worker.
+Recovery remains active until any abandoned replacement link has released its port lease. If a newly
+connected link fails as its recovery worker exits, the failure retains the same activity token and uses
+only the remaining retry allowance. It does not reset the two-attempt budget.
 
 The sequence is deliberately conservative:
 

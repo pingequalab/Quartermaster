@@ -223,6 +223,72 @@ def test_detach_after_verified_commit_before_worker_start_closes_only_recovered_
     assert manager.owner is None and manager.scout_recovery_status()["state"] == "cancelled"
 
 
+def test_recovery_remains_active_until_abandoned_link_cleanup_finishes(shared, monkeypatch):
+    device, env, leases, connector, manager, owner, got = setup(shared)
+    original_connect, original_stop = manager._connect_scout, esp32.NodeLink.stop
+    cleanup_entered, release_cleanup, cleanup_finished = (threading.Event() for _ in range(3))
+
+    def connect_then_save(fresh, token):
+        result = original_connect(fresh, token)
+        manager.detach(owner)
+        return result
+
+    def blocked_stop(link, reason=""):
+        if getattr(link, "_scout_recovery_token", None) is not None:
+            cleanup_entered.set()
+            try:
+                assert release_cleanup.wait(2)
+                return original_stop(link, reason)
+            finally:
+                cleanup_finished.set()
+        return original_stop(link, reason)
+
+    monkeypatch.setattr(manager, "_connect_scout", connect_then_save)
+    monkeypatch.setattr(esp32.NodeLink, "stop", blocked_stop)
+    try:
+        break_link(device, manager)
+        assert cleanup_entered.wait(2)
+        with manager.lock:
+            worker = manager._scout_recovery.thread
+            assert worker is not None and worker.is_alive()
+            assert manager._scout_recovery.active()
+            assert TWO in manager.links and leases.owner is not None
+        opens = env.opens
+        with pytest.raises(ValueError, match="automatic recovery is still finishing"):
+            original_connect(connector)
+        assert env.opens == opens
+    finally:
+        release_cleanup.set()
+        assert cleanup_finished.wait(2)
+        settle(manager)
+    assert TWO not in manager.links and leases.owner is None
+    assert not manager._scout_recovery.active()
+
+
+def test_failure_during_successful_worker_exit_retains_the_second_attempt(shared, monkeypatch):
+    device, env, leases, connector, manager, owner, got = setup(shared)
+    recovery = manager._scout_recovery
+    original_valid = recovery.valid
+    interrupted = []
+
+    def fail_at_exit(token):
+        valid = original_valid(token)
+        if valid and recovery.state == "connected" and not interrupted:
+            interrupted.append(True)
+            break_link(device, manager)
+        return valid
+
+    monkeypatch.setattr(recovery, "valid", fail_at_exit)
+    break_link(device, manager)
+    settle(manager)
+    assert interrupted == [True]
+    assert manager.scout_recovery_status()["state"] == "connected"
+    assert manager.scout_recovery_status()["attempts"] == 2
+    assert TWO in manager.links and not manager.links[TWO].closed
+    manager.disconnect_scout()
+    assert leases.owner is None
+
+
 def test_immediate_failure_during_new_worker_start_is_not_lost(shared, monkeypatch):
     device, env, leases, connector, manager, owner, got = setup(shared)
     starts = []

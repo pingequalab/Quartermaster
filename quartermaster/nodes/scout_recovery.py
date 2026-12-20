@@ -193,7 +193,6 @@ outside that lock. Cancellation never joins a serial worker.
                         link.start()
                     self.connector = None
                     if self.state == "connected":
-                        self.thread = None
                         return
         finally:
             abandoned = None
@@ -202,11 +201,23 @@ outside that lock. Cancellation never joins a serial worker.
                     candidate = manager.links.get(token.node_id)
                     if candidate is not None and getattr(candidate, "_scout_recovery_token", None) is token:
                         abandoned = candidate
-                if self.thread is threading.current_thread():
-                    self.thread = None
                 if self.token is token:
                     self.connector, self.deadline = None, None
-                    if self.state in ("waiting", "recovering"):
-                        self.state = "cancelled" if not self.valid(token) else "failed"
-            if abandoned is not None:
-                abandoned.stop("")
+            try:
+                if abandoned is not None:
+                    abandoned.stop("")
+            finally:
+                # Keep ownership of recovery until abandoned-link cleanup has
+                # released its port. Stop remains nonblocking, but a new manual
+                # connection must not race a worker still finishing cleanup.
+                with manager.lock:
+                    if self.thread is threading.current_thread():
+                        self.thread = None
+                        if self.valid(token) and self.state == "waiting" and self.attempts < MAX_ATTEMPTS:
+                            # A freshly started link may fail during this worker's
+                            # exit. Carry that queued failure into the remaining
+                            # attempt without resetting its token or retry budget.
+                            self.thread = threading.Thread(target=self._run, daemon=True, name="scout-recovery")
+                            self.thread.start()
+                        elif self.token is token and self.state in ("waiting", "recovering"):
+                            self.state = "cancelled" if not self.valid(token) else "failed"
