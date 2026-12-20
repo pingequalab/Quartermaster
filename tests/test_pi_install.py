@@ -110,6 +110,7 @@ def test_pi_installer_contains_both_profiles_and_an_unprivileged_launcher(tmp_pa
     assert "Package: quartermaster-pi\n" in meta and "Conflicts: quartermaster\n" in meta
     assert "python3-luma.lcd" in meta and "python3-gpiozero" in meta
     depends = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Depends"], text=True).strip().split(", ")
+    assert "python3 (>= 3.11)" in depends
     assert "adduser" in depends  # Both packages create the helper's nonlogin identity.
     assert {"firmware-realtek", "firmware-mediatek", "firmware-atheros"} <= set(depends)
     assert "gh0st-wifi" not in meta

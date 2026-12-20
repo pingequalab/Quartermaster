@@ -50,7 +50,7 @@ both USB monitors visiting 2.4, 5 and 6 GHz while internal Wi-Fi retained intern
 These checks do not establish improved network counts or validate recovery after every physical
 contact fault. The explicit recovery action still needs broader field acceptance.
 
-The 1.5.10 host update changes how request bytes are written, without changing the Scout firmware,
+The 1.5.11 host update changes how request bytes are written, without changing the Scout firmware,
 the C5 baud rate or GPS configuration. A short RC2 recording of about four and a half minutes completed
 with Scout, GPS and two USB Wi-Fi adapters; no new application faults, GPS loss or adapter scan errors
 were recorded in that check. This does not establish that every multi-hour disconnect is resolved.
@@ -58,7 +58,7 @@ Long-duration mixed-adapter testing, explicit recovery and the session limits be
 
 ## First installation on CardputerZero
 
-Use the CardputerZero package from the [1.5.10 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.10).
+Use the CardputerZero package from the [1.5.11 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.11).
 The supported host is Compute Module 0 Rev 1.0 with kernel `6.18.39+rpt-rpi-v8`, the reviewed CardputerZero v5
 display overlay, Raspberry Pi firmware UART overlay and baseline boot configuration. Different kernels,
 modified boot directives or replacement overlays need a separate compatibility review. Keep the checks enabled.
@@ -257,7 +257,7 @@ retries before a serial request: at most three 0.4-second attempts and two 0.05-
 or changed pin configuration is still refused. Write bursts use the remaining original 0.5-second transaction
 budget; a partial or ambiguous write is not retried.
 
-From 1.5.10, the host verifies that the serial descriptor is nonblocking and writes requests in paced
+From 1.5.11, the host verifies that the serial descriptor is nonblocking and writes requests in paced
 four-byte bursts. It avoids changing serial configuration before each burst and avoids a second wait
 after bytes have already been accepted. A temporary full transmit queue can wait within the same
 deadline only when no bytes from that burst were accepted. Partial, uncertain and late writes stop the

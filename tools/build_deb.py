@@ -41,7 +41,7 @@ CARDPUTER_ONLY = frozenset(("nodes/scout_status.py", "nodes/scout_usb.py", "node
 # the CardputerZero image already has. firmware-misc-nonfree is left out: the image lacks it, and the AppStore
 # never runs apt-get update, so asking for it could stop the whole install. The Hardware screen names it instead.
 # Both targets create the helper's dedicated nonlogin account with adduser.
-DEPENDS = ("python3 (>= 3.9), python3-pil, python3-numpy, python3-serial, python3-dbus, iw, iproute2, "
+DEPENDS = ("python3 (>= 3.11), python3-pil, python3-numpy, python3-serial, python3-dbus, iw, iproute2, "
            "ca-certificates, network-manager, adduser, bluez, alsa-utils, rtl-sdr, python3-spidev, "
            "python3-smbus | python3-smbus2, python3-libgpiod, python3-cryptography, usb-modeswitch")
 WIFI_FIRMWARE = ("firmware-realtek", "firmware-mediatek", "firmware-atheros")
