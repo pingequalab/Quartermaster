@@ -337,7 +337,10 @@ class ScannerTests(unittest.TestCase):
         session = Session()
         scanner = self.make(session)
         received = []
-        with patch.object(scout.time, "monotonic", side_effect=(100.0, 131.0)):
+        # Keep this finite clock local to the collector. Patching the shared
+        # time module lets unrelated cleanup threads consume either timestamp.
+        with patch.object(scout, "time") as clock:
+            clock.monotonic.side_effect = (100.0, 131.0)
             scanner.attach(object(), lambda *args: received.append(args))
             self.assertTrue(scanner.wait_closed(2))
         self.assertEqual(received, [])

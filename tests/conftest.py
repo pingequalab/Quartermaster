@@ -55,6 +55,23 @@ def no_real_home_wifi(monkeypatch):
     monkeypatch.setattr(homewifi, "builtin_interface", lambda adapters=None: None)
 
 
+@pytest.fixture(autouse=True)
+def no_real_usb_autoconnect(monkeypatch):
+    """Wardrive tests never change the test machine's NetworkManager device permissions."""
+    from quartermaster.radio import autoconnect
+
+    class OfflineGuard:
+        status = {}
+
+        def sync(self, adapters):
+            self.status = {adapter["interface"]: "unavailable" for adapter in adapters}
+
+        def close(self):
+            self.status = {}
+
+    monkeypatch.setattr(autoconnect, "Guard", OfflineGuard)
+
+
 @pytest.fixture
 def no_stray_radios(monkeypatch):
     """For the tests of a tool that keeps the stick: one that fails half-way must not leave its radio running for the
@@ -92,6 +109,23 @@ def no_real_lora_identity(tmp_path_factory, monkeypatch):
     module = sys.modules.get("quartermaster.lora.identity")
     if module is not None:
         monkeypatch.setattr(module, "PATH", path)
+
+
+@pytest.fixture(autouse=True)
+def no_real_scan_requests(monkeypatch):
+    """Scanner tests only talk to an explicitly injected NetworkManager bus."""
+    from quartermaster.radio import nm_scan
+
+    def refuse():
+        raise OSError("No test requests a scan from the host NetworkManager")
+    monkeypatch.setattr(nm_scan, "system_bus", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_real_managed_scan_recovery(monkeypatch):
+    """App tests cannot read or recover the host's live scanner ownership journal."""
+    from quartermaster.radio import managed_scan
+    monkeypatch.setattr(managed_scan, "recovery_rows", lambda: [])
 
 
 @pytest.fixture(autouse=True)

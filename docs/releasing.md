@@ -52,7 +52,7 @@ M5 registry and stock website can also have different cache lifetimes. Check and
 From a checkout containing this tool, run:
 
 ```sh
-python tools/release_status.py --version 1.5.9 --json build/release-status.json --markdown build/release-status.md
+python tools/release_status.py --version 1.5.11 --json build/release-status.json --markdown build/release-status.md
 ```
 
 Use `--download-images` once when accepting newly published images to stream and hash their full bytes.

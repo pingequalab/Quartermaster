@@ -43,6 +43,17 @@ def test_status_allowlist_does_not_translate_unknown_or_malformed_data():
     assert status_message(already, templates) is already
 
 
+def test_selected_band_guidance_translates_but_driver_errors_stay_exact(tmp_path):
+    from quartermaster.ui.screens.radio_assignments import scan_error_words
+    source = "Selected bands need the updated radio helper"
+    (tmp_path / "de.json").write_text(json.dumps({"schema": 1, "language": "de", "messages": {
+        source: "Für die gewählten Bänder muss der Funkdienst aktualisiert werden"}}), encoding="utf-8")
+    language.set_language("de", tmp_path)
+    assert str(scan_error_words(source)) == "Für die gewählten Bänder muss der Funkdienst aktualisiert werden"
+    raw = "wlan1 command failed: Device or resource busy (-16)"
+    assert scan_error_words(raw) is raw
+
+
 def test_status_matching_is_bounded_and_uses_literal_separators():
     template = message("%s : %s : %s : %s : %d")
     raw = " : " * 1000 + "not a number"

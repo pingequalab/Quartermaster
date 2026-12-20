@@ -932,7 +932,7 @@ def test_recon_asks_for_its_beep_without_waiting(monkeypatch):
 
 def test_recon_knows_what_squachwatch_and_dragon_detector_know():
     keys = [row[0] for row in VENDOR_PREFIXES]
-    assert keys == sorted(set(keys)) and 0xbcddc2 not in keys and len(keys) == 318
+    assert keys == sorted(set(keys)) and 0xbcddc2 not in keys and len(keys) == 332
     # The BUSY Bar's prefix and two Motorola blocks outside its ALPR range are not Flipper or ALPR evidence.
     assert not {0x0cfa22, 0x10746f, 0x9c862b} & set(keys)
     assert not any(family == "Fleet" for _, family, _, _ in VENDOR_PREFIXES)

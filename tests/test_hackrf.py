@@ -6,6 +6,7 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -251,6 +252,59 @@ def test_failed_second_launch_reaps_first_and_releases_serial(tmp_path):
     assert children[0].stdout.closed
     with hackrf.acquire(SERIAL, tmp_path / "locks"):
         pass
+
+
+@LINUX
+@pytest.mark.parametrize("failure", ["construct", "start"])
+@pytest.mark.parametrize("delayed_cleanup", [False, True])
+def test_failed_iq_worker_start_reaps_or_retains_children_for_later_cleanup(tmp_path, monkeypatch,
+                                                                         failure, delayed_cleanup):
+    original_thread, finish = threading.Thread, hackrf._finish
+    before, children, attempts = set(hackrf._live), [], []
+
+    def launch(*args, **kwargs):
+        child = subprocess.Popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    def make_thread(*args, **kwargs):
+        if failure == "construct":
+            raise RuntimeError("cannot construct IQ worker")
+        thread = original_thread(*args, **kwargs)
+
+        def fail_start():
+            raise RuntimeError("cannot start IQ worker")
+        thread.start = fail_start
+        return thread
+
+    def cleanup(procs):
+        attempts.append(1)
+        return False if delayed_cleanup and len(attempts) == 1 else finish(procs)
+
+    monkeypatch.setattr(threading, "Thread", make_thread)
+    monkeypatch.setattr(hackrf, "_finish", cleanup)
+    try:
+        with pytest.raises(RuntimeError, match="IQ worker"):
+            hackrf.Transport(fake_tools(tmp_path), SERIAL, launcher=launch, lock_dir=tmp_path / "locks")
+        retained = hackrf._live - before
+        if delayed_cleanup:
+            transport, = retained
+            assert transport.poll() is None and not transport.stdout.closed
+            with pytest.raises(hackrf.Busy):
+                hackrf.acquire(SERIAL, tmp_path / "locks")
+            transport.close()
+            assert transport.poll() == 0 and transport.stdout.closed
+        else:
+            assert not retained
+        assert not hackrf._live - before
+        assert len(children) == 2 and all(proc.poll() is not None for proc in children)
+        assert all(proc.stdout.closed and proc.stderr.closed for proc in children)
+        with hackrf.acquire(SERIAL, tmp_path / "locks"):
+            pass
+    finally:
+        for transport in hackrf._live - before:
+            transport.close()
+        finish(children)
 
 
 @LINUX

@@ -60,7 +60,8 @@ DIY = ("menu", "wardrive", "actions", "stop", "stop-no-save", "alert", "hardware
        "stats-wigle", "stats-wdgwars", "stats-wardrift", "keys", "phone-setup", "home-wifi", "keyboard", "aircraft",
        "aircraft-detail", "aircraft-route", "recon", "about", "node-menu", "biscuit", "biscuit-node", "jcmk",
        "jcmk-pairing", "jcmk-node", "nodes", "node-detail", "flashing", "flashed", "pairing",
-       "settings-monitor", "settings-monitor-debug", "performance", "diagnostics", "diagnostics-audio", "radio-assignments", "radio-bands",
+       "settings-monitor", "settings-monitor-debug", "settings-no-gps", "settings-no-gps-options",
+       "performance", "diagnostics", "diagnostics-audio", "radio-assignments", "radio-bands",
        "radio-bluetooth", "logs-aircraft", "logs-mesh-filter")
 NODE_SECONDS = 754
 # What the three sites answer for the pictures of the Stats screens, and how much each main number grew in a week.
@@ -224,6 +225,17 @@ def spectrum_pages(app, shot):
     screen.job.out = "2026-12-13,12:00:00,910000000,911000000,250000,20,-72.2,-45.1,-68.4,-70.0\n"
     shot("spectrum-results")
     app.pop()
+    from quartermaster.ui.hackrf_screens import HackRFCheck
+    check = HackRFCheck()
+    app.push(check)
+    shot("hackrf-check")
+    check.result = {"ready": True, "device": {"serial": "0123456789abcdef" * 2}, "spectrum": True,
+                    "checks": [{"name": "Receiver", "ok": True, "detail": "HackRF Pro"},
+                               {"name": "USB", "ok": True, "detail": "OK"},
+                               {"name": "Status", "ok": True, "detail": "Quartermaster reservation available"},
+                               {"name": "Software", "ok": True, "detail": "dump1090-fa 11.1"}]}
+    shot("hackrf-check-results")
+    app.pop()
 
 
 def lora_pages(app, shot):
@@ -385,11 +397,12 @@ def radio_assignment_screens(app, shot):
     previous = app.cfg.get("radio_assignments", {})
     adapters, bluetooth = app.hw.adapters, app.hw.bluetooth
     try:
-        app.hw.adapters = [dict(ADAPTERS[0], radio_id="wifi:" + "1" * 32),
-                           dict(ADAPTERS[-1], radio_id="wifi:" + "2" * 32)]
+        app.hw.adapters = [dict(ADAPTERS[0], radio_id="wifi:" + "1" * 32,
+                                freqs=[2412, 2437, 5180, 5745, 5955, 6115]),
+                           dict(ADAPTERS[-1], radio_id="wifi:" + "2" * 32, freqs=[2412, 2437, 2462])]
         app.hw.bluetooth = [{"name": "hci0", "external": False, "label": "Built-in Bluetooth",
                              "radio_id": "bt:" + "3" * 32}]
-        app.cfg["radio_assignments"] = radio_choices.changed(app.cfg, app.hw.adapters[0], "auto")
+        app.cfg["radio_assignments"] = radio_choices.changed(app.cfg, app.hw.adapters[0], "5+6")
         app.cfg["radio_assignments"] = radio_choices.changed(app.cfg, app.hw.bluetooth[0], "selected")
         app.push(RadioAssignments())
         shot("radio-assignments")
@@ -409,6 +422,7 @@ def scout_status_pages(app, shot):
     """Sample status only: rendering these pages never calls the GPIO backend."""
     if not app.cardputer:
         return
+    from quartermaster.nodes import scout_gpio as scout_backend
     from quartermaster.nodes.scout_gpio import Status
     from quartermaster.ui.node_screen import NodeMenu
     from quartermaster.ui.scout_gpio import LastCheck, ScoutGPIO, ScoutMenu
@@ -419,9 +433,12 @@ def scout_status_pages(app, shot):
     original_fix = app.gps.fix
     original_presence = getattr(app, "_scout_gpio_presence", None)
     original_check = getattr(app, "_scout_gpio_last_check", None)
+    original_configured = scout_backend.configured
     depth = len(app.stack)
     try:
         # Explicit sample binding only. No sysfs or UART query is needed for these pictures.
+        # Slow renders may outlive the UI cache; its refresh must keep the same sample setup.
+        scout_backend.configured = lambda *, cardputer: cardputer is True
         app._scout_gpio_presence = (time.monotonic(), True)
         app._scout_gpio_last_check = None
         app.push(ScoutMenu())
@@ -448,6 +465,7 @@ def scout_status_pages(app, shot):
         app.push(page)
         shot("scout-gpio-unavailable")
     finally:
+        scout_backend.configured = original_configured
         app.gps.fix = original_fix
         app._scout_gpio_presence = original_presence
         app._scout_gpio_last_check = original_check
@@ -459,6 +477,7 @@ def scout_managed_pages(app, shot):
     """Rendered examples of the opt-in GPIO UI; never create a transport or radio worker."""
     if not app.cardputer:
         return
+    from quartermaster.nodes import scout_gpio as scout_backend
     from quartermaster.nodes.scout_managed import FirmwareProfile
     from quartermaster.ui import scout_gpio
     from quartermaster.ui.scout_link import ScoutLink, ScoutLinkStatus
@@ -467,6 +486,7 @@ def scout_managed_pages(app, shot):
     saved = {name: getattr(manager, name) for name in ("node", "known", "found", "hub")}
     profile = app._scout_profile
     presence = getattr(app, "_scout_gpio_presence", None)
+    configured = scout_backend.configured
     recovery_required = scout_gpio.recovery_required
     sample = manager.node("aabbccddeeff")
     sample.update(name="Scout Cap", board="scout-c5", configured=True, connected=True, ready=True,
@@ -477,6 +497,7 @@ def scout_managed_pages(app, shot):
                   transport_status={"sampled_at": time.monotonic(), "queued": 0, "capacity_refusals": 0,
                                     "abandoned": 0, "invalid": 0, "unplaced": 0, "rejected": 0, "reset_reason": 1})
     try:
+        scout_backend.configured = lambda *, cardputer: cardputer is True
         app._scout_profile = FirmwareProfile("1.3.2-scout-gpio-exp.3", accepted=True, baudrate=38400,
                                             clock_rate_error_ppm=10000, allow_historical_placement=True)
         app._scout_gpio_presence = (time.monotonic(), True)
@@ -500,6 +521,7 @@ def scout_managed_pages(app, shot):
         app.push(ScoutLink())
         shot("scout-recover")
     finally:
+        scout_backend.configured = configured
         scout_gpio.recovery_required = recovery_required
         while len(app.stack) > depth:
             app.pop()
@@ -963,7 +985,8 @@ def fly(app, root, shot):
     shot("wardrive-aircraft")
     app.open("Hardware")
     cards = app.screen.cards(app)
-    app.screen.top = max(0, next(i for i, card in enumerate(cards) if card["tag"] == "SDR") - 2)
+    app.screen.top = next(i for i, card in enumerate(cards) if card["tag"] == "SDR")
+    app.screen.offset = max(0, app.screen.top - 2)
     shot("hardware-aircraft")
     app.stop_wardrive()
     app.screen.s.update(ble=187, elapsed=1574)
@@ -1060,7 +1083,8 @@ def listen(app, root, shot):
     shot("wardrive-mesh")
     app.open("Hardware")
     cards = app.screen.cards(app)
-    app.screen.top = max(0, next((i for i, card in enumerate(cards) if card["tag"] == "LORA"), 0) - 2)
+    app.screen.top = next((i for i, card in enumerate(cards) if card["tag"] == "LORA"), 0)
+    app.screen.offset = max(0, app.screen.top - 2)
     shot("hardware-mesh")
     app.stop_wardrive()
     app.screen.s.update(ble=187, elapsed=1574)
@@ -1090,6 +1114,11 @@ def performance_screens(app, shot):
     press(app, "ENTER")
     app.screen.index = next(i for i, item in enumerate(app.screen.options) if item[0] == "debug")
     shot("settings-monitor-debug")
+    app.pop()
+    settings.index = next(i for i, item in enumerate(settings.items) if item[0] == "log_without_fix")
+    shot("settings-no-gps")
+    press(app, "ENTER")
+    shot("settings-no-gps-options")
     app.pop()
     settings.index, settings.top = index, top
     found = {"schema": 1, "seconds": 1800, "gps_missing_seconds": 8, "gps_longest_gap_seconds": 5,

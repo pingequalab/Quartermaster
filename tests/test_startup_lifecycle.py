@@ -155,6 +155,9 @@ def check_released(mode, kind):
         assert mode.writer is None
     else:
         assert mode._log is None
+    # Optional name persistence may finish after radios are already released.
+    # Drain it here before assertions about every thread constructed by the test.
+    assert mode.wifi_names.close(timeout=2.0)
 
 
 def recorded(mode, kind):

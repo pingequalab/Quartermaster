@@ -535,7 +535,7 @@ def test_the_log_and_the_summary_are_on_disk_under_their_names_when_the_wardrive
     real, synced = os.fsync, []
 
     def fsync(fd):
-        if os.readlink("/proc/self/fd/%d" % fd).startswith(str(tmp_path)):
+        if os.readlink("/proc/self/fd/%d" % fd).startswith(str(tmp_path / "logs")):
             folder = os.path.samestat(os.fstat(fd), os.stat(tmp_path / "logs"))
             assert folder or stat.S_ISREG(os.fstat(fd).st_mode)
             synced.append(("folder" if folder else os.fstat(fd).st_size,
@@ -1145,6 +1145,9 @@ def test_a_folder_that_cannot_be_put_on_disk_does_not_stop_the_log(tmp_path, mon
                              clock=lambda: NOW)
             drive.start()
             drive.stop()
+            # stop() leaves the optional name-cache save in the background.
+            # Settle that worker before measuring log descriptor cleanup.
+            assert drive.wifi_names.close(timeout=2.0)
         assert drive.error == "" and len(whole(drive.log_path)) == 3
         if root == "open":
             assert "log folder" in drive.failed and drive.write_fault == "failed"
@@ -1242,6 +1245,9 @@ def test_a_long_noisy_drive_keeps_only_the_closest_and_furthest_row_of_each_devi
     journal = wigle.journal_path(drive.log_path)
     assert journal.exists() and not drive.log_path.exists() and drive.status()["rows"] > 0
     assert len(drive.tracker.devices) < 45 == drive.status()["wifi"] + drive.status()["ble"]
+    # This simulation advances event time, not the writer's monotonic sync clock.
+    # Flush explicitly before inspecting disk instead of relying on Python's buffer size.
+    drive.writer.sync(force=True)
     assert len(rows_of(journal)) > 2 * len(seen)
     drive.stop()
     rows = whole(drive.log_path)
@@ -1584,6 +1590,73 @@ def test_a_log_that_cannot_be_compacted_keeps_its_journal_for_the_next_start(tmp
     assert len(rows_of(journal)) == 20
     closest_and_furthest(tmp_path)[0].stop()
     assert len(whole(log)) == 20 and not journal.exists()
+
+
+@pytest.mark.parametrize("damage", ["preheader", "columns", "missing-header", "complete-row", "torn-only", "empty"])
+def test_invalid_journal_is_retained_and_stop_reports_save_failure(tmp_path, damage):
+    drive, clock = closest_and_furthest(tmp_path)
+    hear(drive, clock, -60)
+    drive._flush_extremes()
+    drive.writer.sync(force=True)
+    log, journal = drive.log_path, wigle.journal_path(drive.log_path)
+    original = journal.read_bytes()
+    lines = original.splitlines(keepends=True)
+    damaged = {
+        "preheader": b"Not a recording\n" + b"".join(lines[1:]),
+        "columns": lines[0] + b"Wrong columns\n" + b"".join(lines[2:]),
+        "missing-header": b"".join(lines[1:]),
+        "complete-row": b"".join(lines[:2]) + b"Unparseable observation\n",
+        "torn-only": b"".join(lines[:2]) + lines[2][:20],
+        "empty": b"",
+    }[damage]
+    journal.write_bytes(damaged)
+
+    drive.stop()
+
+    assert drive.state == "stopped" and drive.write_fault == "failed"
+    assert drive.failed == "Cannot write the log: Recording journal is invalid; original kept"
+    assert drive.status()["failed"] == drive.failed and drive.log_path is None
+    assert journal.read_bytes() == damaged and not log.exists()
+    assert engine.leftovers(drive.logs)
+    assert not list(drive.logs.glob("*.summary.csv"))
+    assert not list(drive.logs.glob("*.performance.json"))
+    # Startup retry must neither silently erase the evidence nor pretend recovery succeeded.
+    assert engine.recover(drive.logs) == 0
+    assert journal.read_bytes() == damaged and not log.exists()
+
+
+def test_mixed_journal_still_salvages_valid_rows(tmp_path):
+    drive, clock = closest_and_furthest(tmp_path)
+    hear(drive, clock, -60)
+    drive._flush_extremes()
+    drive.writer.sync(force=True)
+    log, journal = drive.log_path, wigle.journal_path(drive.log_path)
+    journal.write_bytes(journal.read_bytes() + b"Unparseable observation\n")
+    drive.stop()
+    assert drive.state == "stopped" and not drive.failed
+    assert drive.log_path == log and not journal.exists()
+    assert len(whole(log)) == drive.rows == 1
+    assert summary_of(log)[0]["LogRows"] == "1"
+    assert performance.path_for(log).exists()
+
+
+def test_valid_header_only_journal_still_finishes_without_a_recording(tmp_path):
+    log = tmp_path / "quartermaster_20261118-110640.wigle.csv"
+    journal = wigle.journal_path(log)
+    wigle.WigleWriter(journal).close()
+    assert engine._compact(journal) == {}
+    assert not journal.exists() and not log.exists()
+
+
+def test_explicit_discard_still_removes_a_damaged_journal(tmp_path):
+    drive, clock = closest_and_furthest(tmp_path)
+    hear(drive, clock, -60)
+    drive.writer.sync(force=True)
+    journal = wigle.journal_path(drive.log_path)
+    journal.write_bytes(b"Not a recording\n")
+    drive.discard()
+    assert drive.discarded and not drive.failed and not journal.exists()
+    assert not list(drive.logs.glob("*quartermaster*"))
 
 
 def test_a_journal_that_storage_refuses_is_finished_and_the_next_row_starts_a_new_log(tmp_path, later):
@@ -2268,7 +2341,10 @@ def test_a_summary_saved_early_goes_when_its_part_ends_without_a_row(tmp_path):
 
 
 def everything(folder):
-    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file())
+    # The independent name cache is not a recording or an artifact owned by this drive.
+    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file()
+                  and not (path.parent == folder and
+                           (path.name == "wifi-names.json" or path.name.startswith(".wifi-names-"))))
 
 
 @pytest.mark.parametrize("cfg", [{}, {"log_rows": "track"}])

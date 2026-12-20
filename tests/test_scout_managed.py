@@ -331,9 +331,11 @@ def test_pending_connection_is_fenced_when_user_disconnects(shared):
 def test_cancelled_connection_before_open_never_touches_the_port(shared):
     device, env, leases, connector = connection(shared)
     connector.cancelled = lambda: True
-    with pytest.raises(ValueError, match="cancelled"):
+    with pytest.raises(scout_managed.ConnectionCancelled, match="cancelled"):
         connector.open()
     assert env.opens == 0 and device.writes == [] and leases.owner is None
+    assert connector.error == "Scout connection was cancelled"
+    assert connector.progress_snapshot() == {"phase": "cancelled", "remaining_seconds": None}
 
 
 def test_cancelled_identity_command_closes_only_after_complete_reply(shared):

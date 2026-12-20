@@ -68,7 +68,7 @@ def test_assignments_are_validated_persisted_and_auto_removes_only_one(tmp_path)
     assert USB_ID in kept["radio_assignments"]
     assert radio_choices.entries({"wlan0": {"mode": "5"}, USB_ID: {"mode": ["5"]},
                                   BT_ID: {"mode": "5"}}) == {}
-    with pytest.raises(ValueError, match="Auto or Disabled"):
+    with pytest.raises(ValueError, match="supported by this adapter"):
         radio_choices.changed(cfg, INTERNAL, "6")
 
 
@@ -106,11 +106,18 @@ def test_duplicate_usb_serials_do_not_override_unique_permanent_macs_or_apply_to
     assert not radio_choices.bluetooth_names(duplicate_bt, "auto", {BT_ID: "selected"})
 
 
-@pytest.mark.parametrize("radio", [USB, INTERNAL, dict(USB, bands=["2.4", "5"]), dict(USB, freqs=[])])
-def test_wifi_choices_offer_automatic_scanning_or_disable_only(radio):
-    assert [item[0] for item in radio_choices.wifi_options(radio)] == ["auto", "off"]
-    for mode in ("2.4", "5", "6", "2.4+5", "2.4+6", "5+6"):
-        with pytest.raises(ValueError, match="Auto or Disabled"):
+@pytest.mark.parametrize("radio,modes", [
+    (USB, ["auto", "all", "2.4", "5", "6", "2.4+5", "2.4+6", "5+6", "off"]),
+    (INTERNAL, ["auto", "all", "off"]),
+    (dict(USB, bands=["2.4", "5"]), ["auto", "all", "2.4", "5", "off"]),
+    (dict(USB, freqs=[]), ["auto", "off"]),
+])
+def test_wifi_choices_offer_only_reported_supported_bands_without_duplicate_full_choices(radio, modes):
+    options = radio_choices.wifi_options(radio)
+    assert [item[0] for item in options] == modes
+    assert len({item[1] for item in options}) == len(options)
+    for mode in set(radio_choices.BAND_MODES) - set(modes):
+        with pytest.raises(ValueError, match="supported by this adapter"):
             radio_choices.changed({}, radio, mode)
 
 
@@ -467,7 +474,7 @@ def test_modes_ignore_retired_band_limits_and_keep_auto_after_hotplug(tmp_path, 
 
 
 @pytest.mark.parametrize("profile,size", [("cardputer", 0), ("st7735-128", 128), ("st7789-240", 240)])
-def test_hardware_wifi_is_read_only_and_settings_assignments_still_render(tmp_path, monkeypatch, profile, size):
+def test_hardware_and_settings_offer_the_same_distinct_band_choices(tmp_path, monkeypatch, profile, size):
     monkeypatch.setattr(Display, "profile", profile, raising=False)
     if size:
         monkeypatch.setattr(Display, "width", size, raising=False)
@@ -481,15 +488,21 @@ def test_hardware_wifi_is_read_only_and_settings_assignments_still_render(tmp_pa
     before = deepcopy(app.cfg)
     app.screen.top = next(i for i, card in enumerate(app.screen.cards(app)) if card.get("radio") == USB)
     press(app, "ENTER")
-    assert app.screen is hardware_screen and app.cfg == before
-    assert ("OK", "Choose") not in hardware_screen.hints(app)
+    assert isinstance(app.screen, screens.Picker) and app.cfg == before
+    assert ("OK", "Choose") in hardware_screen.hints(app)
+    hardware_options = app.screen.options
+    press(app, "ESC")
     press(app, "SPACE")
-    assert app.screen is hardware_screen and app.cfg == before
+    assert isinstance(app.screen, screens.Picker) and app.cfg == before
+    press(app, "ESC")
     app.push(RadioAssignments())
     choose_radio(app, USB)
     assert isinstance(app.screen, screens.Picker)
     options = app.screen.options
-    assert [option[0] for option in options] == ["auto", "off"]
+    assert options == hardware_options
+    assert [option[0] for option in options] == [item[0] for item in radio_choices.wifi_options(USB)]
+    assert all(not detail for mode, _label, detail in options if mode in radio_choices.BAND_MODES and mode != "all")
+    assert next(detail for mode, _label, detail in options if mode == "all") == "2.4 + 5 + 6 GHz"
     for index in range(len(options)):
         app.screen.index = index
         app.screen.clamp(len(options), app.screen.VISIBLE)
@@ -497,7 +510,7 @@ def test_hardware_wifi_is_read_only_and_settings_assignments_still_render(tmp_pa
         if size:
             from tests.test_square_ui import on_hat
             on_hat(app, monkeypatch)
-    app.screen.index = 1
+    app.screen.index = next(i for i, option in enumerate(options) if option[0] == "off")
     press(app, "ENTER")
     assert config.load(tmp_path / "config.json")["radio_assignments"][USB_ID]["mode"] == "off"
     assert app.recon._usable() == [INTERNAL]
@@ -555,3 +568,55 @@ def test_cardputer_assignment_help_stays_above_footer(tmp_path, monkeypatch):
     RadioAssignments().render(gfx.Canvas(), app)
     assert drawn and all(y + size <= gfx.CONTENT_BOTTOM for y, size, text in drawn)
     app.shutdown()
+
+
+@pytest.mark.parametrize("activity", ["wardriving", "recon_running"])
+def test_assignment_picker_rechecks_activity_before_saving(activity):
+    pushed, saved, notices = [], [], []
+    app = SimpleNamespace(wardriving=False, recon_running=False, cfg={}, push=pushed.append,
+                          change=lambda *args: saved.append(args), toast=lambda *args: notices.append(args))
+    choose_radio(app, USB)
+    picker = pushed[0]
+    setattr(app, activity, True)
+    picker.on_select("5+6")
+    choose_radio(app, USB)
+    assert not saved and len(pushed) == 1 and len(notices) == 2
+    assert all(text == "Stop scanning before changing radio assignments" for text, _color in notices)
+
+
+@pytest.mark.parametrize("kind", ["wardrive", "recon"])
+@pytest.mark.parametrize("live,bands,detail", [
+    (None, (), "Requested: 5 + 6 GHz"),
+    ({"bands": ["2.4", "5", "6"]}, (), "Requested: 5 + 6 GHz"),
+    ({"active_policy": "selected-bands", "active_bands": ["5", "6"]}, ["5", "6"], None),
+    ({"active_policy": "selected-pending", "active_bands": []}, (), "Requested: 5 + 6 GHz"),
+    ({"error": "Device busy", "active_policy": "selected-pending", "active_bands": []}, (), "Device busy"),
+])
+def test_hardware_distinguishes_requested_bands_from_live_bands(tmp_path, monkeypatch, kind, live, bands, detail):
+    app = make_app(tmp_path, hw=Hardware(adapters=[USB]), **assigned((USB, "5+6")))
+    rows = [dict(interface=USB["interface"], sweeps=2, **live)] if live is not None else []
+    if kind == "wardrive":
+        app.drive = SimpleNamespace(state="running", status=lambda: {"adapters": rows})
+    else:
+        app.recon.state = "running"
+        monkeypatch.setattr(app.recon, "radio_status", lambda: rows)
+    try:
+        card = next(card for card in screens.Hardware().cards(app) if card.get("radio") == USB)
+        assert tuple(card["bands"]) == tuple(bands)
+        assert card.get("detail") == detail
+    finally:
+        app.drive = None
+        app.recon.state = "idle"
+        app.shutdown()
+
+
+def test_disabled_hardware_never_claims_old_active_scan_bands(tmp_path):
+    app = make_app(tmp_path, hw=Hardware(adapters=[USB]), **assigned((USB, "off")))
+    app.drive = SimpleNamespace(state="running", status=lambda: {"adapters": [
+        dict(interface=USB["interface"], active_bands=["5", "6"], active_policy="selected-bands")]})
+    try:
+        card = next(card for card in screens.Hardware().cards(app) if card.get("radio") == USB)
+        assert card["bands"] == () and card["detail"] == "Disabled for wardrive and Recon"
+    finally:
+        app.drive = None
+        app.shutdown()

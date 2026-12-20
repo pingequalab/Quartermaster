@@ -1491,9 +1491,11 @@ def test_the_diy_guide_names_the_line_under_the_menu_and_what_it_says_during_a_w
     guide = (ROOT / "docs" / "diy.md").read_text()
     assert guide.count("line at the bottom") == 1
     assert "The line at the bottom of each screen shows what they do there." in guide
-    assert guide.count("The line under the list") == 2 and guide.count("The line under the grid") == 1
+    assert guide.count("The line under the list") == 3 and "The line under the grid" not in guide
     menu = guide[guide.index("### The menu\n"):guide.index("### Hardware\n")]
-    for text in ("The line under the grid tells you about the item you are on.",
+    for text in ("The line under the list tells you about the item you are on.",
+                 "Move up or down one item, or left or right one page.",
+                 "The selection stops at either end and stays visible.",
                  "or **BLE only** (Bluetooth only) when there is no Wi-Fi adapter or node.",
                  "During a wardrive, it says **No fix yet** until the GPS has a fix, and then **REC** and the time."):
         assert text in menu, text

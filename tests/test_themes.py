@@ -211,10 +211,15 @@ def test_the_square_screens_of_the_hats_follow_the_theme(size, tmp_path, monkeyp
     monkeypatch.setattr(Display, "width", size, raising=False)
     monkeypatch.setattr(Display, "height", size, raising=False)
     dark = make_app(tmp_path / "dark").compose()
-    assert dark.getpixel((size // 2, size // 2)) in (gfx.BG, gfx.SURFACE_2, gfx.MUTED, gfx.TEXT)
+    center = size // 2, size // 2
+    assert dark.getpixel(center) == gfx.SURFACE
+    light = make_app(tmp_path / "light", theme="light").compose()
+    assert light.getpixel(center) == gfx.LIGHT[gfx.SURFACE]
+    assert luminance(light.getpixel(center)) > luminance(dark.getpixel(center))
     app = make_app(tmp_path / "bwm", theme="bwm")
     picture = app.compose()
     assert picture.size == (size, size) and picture.tobytes() != dark.tobytes()
+    assert picture.getpixel(center) == gfx.BWM[gfx.SURFACE]
     assert picture.getpixel((size - 2, 2)) == gfx.BWM[gfx.SURFACE]
     assert picture.getpixel((1, app.square.bottom - 3)) == (0, 0, 0)
     assert gfx.BWM[gfx.GOLD] in {picture.getpixel((x, y)) for x in range(size) for y in range(app.square.top)}

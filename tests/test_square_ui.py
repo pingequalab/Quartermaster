@@ -2,7 +2,7 @@ import pytest
 
 from quartermaster.alerts import drive_watch, recon
 from quartermaster.online import accounts, uploads
-from quartermaster.system import powerguard
+from quartermaster.system import language, powerguard
 from quartermaster.ui import gfx, recon_screens, screens
 from quartermaster.ui.keys import Key
 from tests.fakes import Display, NO_FIX
@@ -25,14 +25,15 @@ def on_hat(app, monkeypatch):
     is left out."""
     found, put = [], gfx.Canvas.put
 
-    def record(canvas, xy, text, f, fill=gfx.TEXT, anchor="la"):
+    def record(canvas, xy, text, f, fill=gfx.TEXT, anchor="la", *, direction=None):
         if canvas.image.size == (app.display.width, app.display.width):
-            found.append((text,) + canvas.ink(xy, text, f, anchor) + (fill,))
-        return put(canvas, xy, text, f, fill, anchor)
+            found.append((text,) + canvas.ink(xy, text, f, anchor, direction=direction) + (fill,))
+        return put(canvas, xy, text, f, fill, anchor, direction=direction)
     with monkeypatch.context() as patch:
         patch.setattr(gfx.Canvas, "put", record)
         app.compose()
-    assert all(0 <= left and right <= app.display.width for _, left, right, _ in found), found
+    overflow = [entry for entry in found if entry[1] < 0 or entry[2] > app.display.width]
+    assert not overflow, overflow
     return found
 
 
@@ -148,32 +149,60 @@ def test_hat_menu_and_native_frames(app):
             assert isinstance(app.screen, screens.Picker)
             press(app, "ESC", "ESC")
         press(app, "DOWN")
-        if index == 3:
-            assert app.screen.index == 0
-            press(app, "RIGHT")
-        if index == 7:
-            assert app.screen.index == 4
-            press(app, "LEFT")
+    assert app.screen.index == len(screens.Home.TILES) - 1
+    press(app, "LEFT", "LEFT")
     assert app.screen.index == 0
     app.busy("Starting wardrive…")
     assert app.display.last.size == img.size
 
 
-def test_hat_home_directions_stay_in_their_row_and_column(app, monkeypatch):
+def test_hat_home_is_a_bounded_list_with_page_navigation(app, monkeypatch):
     labels = [label for _, label, _ in app.screen.TILES]
     for idx in range(len(labels)):
         app.screen.index = idx
-        text = words(on_hat(app, monkeypatch))
-        assert all(label in text for label in labels)
+        shown = {text for text, *_ in on_hat(app, monkeypatch)}
+        visible = [index for index, label in enumerate(labels) if label in shown]
+        assert idx in visible
+        assert len(visible) == (6 if app.display.width == 240 else 4), (
+            shown, language.current(), app.toast_text, app.square.home_visible)
+        assert visible == list(range(visible[0], visible[-1] + 1))
+        if idx == len(labels) - 1:
+            assert visible[-1] == idx and len(visible) > 1
+        page = app.square.home_visible
         press(app, "RIGHT")
-        assert app.screen.index == 4 + idx % 4
+        assert app.screen.index == min(len(labels) - 1, idx + page)
+        app.screen.index = idx
         press(app, "LEFT")
-        assert app.screen.index == idx % 4
+        assert app.screen.index == max(0, idx - page)
         app.screen.index = idx
         press(app, "UP")
-        assert app.screen.index == 4 * (idx // 4) + (idx - 1) % 4
+        assert app.screen.index == max(0, idx - 1)
+        app.screen.index = idx
         press(app, "DOWN")
-        assert app.screen.index == idx
+        assert app.screen.index == min(len(labels) - 1, idx + 1)
+
+
+def test_hat_list_retains_every_action_and_keyboard_shortcut(app, monkeypatch):
+    opened = []
+    monkeypatch.setattr(app, "open", opened.append)
+    for index, (key, label, _) in enumerate(screens.Home.TILES):
+        app.screen.index = index
+        press(app, "ENTER")
+        assert opened[-1] == label
+        app.screen.index = 0
+        press(app, key)
+        assert app.screen.index == index and opened[-1] == label
+    assert len(opened) == 2 * len(screens.Home.TILES)
+
+
+def test_hat_list_only_reads_the_focused_subtitle(app, monkeypatch):
+    queried = []
+    monkeypatch.setattr(app.screen, "subtitle", lambda label, _: (queried.append(label) or "Ready", gfx.GREEN))
+    for index, (_, label, _) in enumerate(app.screen.TILES):
+        app.screen.index = index
+        app.compose()
+        assert queried[-1] == label
+    assert len(queried) == len(app.screen.TILES)
 
 
 def test_hat_keyboard_never_changes_columns_on_vertical_wrap(app):
@@ -289,12 +318,76 @@ def test_hat_multiline_notice_leaves_counters_visible(app, monkeypatch, place):
 
     monkeypatch.setattr(gfx.Canvas, "put", record)
     app.compose()
-    names = ["Wi-Fi", "Bluetooth", "Rows"]
+    names = ["Wi-Fi", "Bluetooth", "Total found"]
     notes = ["First", "Second", "Third"]
     order = notes + names if place == "top" else names + notes
     assert all(calls[a][1] <= calls[b][0] for a, b in zip(order, order[1:]))
     assert calls[order[-1]][1] <= app.square.bottom
     app.stop_wardrive()
+
+
+@pytest.mark.parametrize("wifi,ble", [(0, 0), (23, 11), (1_234_567, 7_654_321)])
+def test_hat_totals_use_unique_counters_not_rows_or_receivers_and_never_query_ticker(app, monkeypatch, wifi, ble):
+    press(app, "ENTER")
+    status = app.drive.status()
+    status.update(wifi=wifi, ble=ble, rows=987_654_321, aircraft=5, mesh=7, active_nodes=0)
+    monkeypatch.setattr(app.drive, "status", lambda: status)
+    monkeypatch.setattr(app.drive.tracker, "recent", lambda *_: pytest.fail("DIY totals must not read the ticker"))
+    try:
+        for filtered in ("all", "wifi", "ble"):
+            app.screen.filter = filtered
+            found = {text for text, *_ in on_hat(app, monkeypatch)}
+            assert {"Wi-Fi", "Bluetooth", "Total found"} <= found
+            assert {format(wifi, ","), format(ble, ","), format(wifi + ble, ",")} <= found
+            assert "Rows" not in found and "987,654,321" not in found
+            assert not any("GHz" in text for text in found)
+            assert "Aircraft 5" in words(on_hat(app, monkeypatch))
+            assert "7 mesh" in words(on_hat(app, monkeypatch))
+    finally:
+        app.stop_wardrive()
+
+
+@pytest.mark.parametrize("place", ["top", "bottom"])
+@pytest.mark.parametrize("code", language.CODES)
+def test_hat_large_totals_fit_with_three_line_alert_in_every_language(app, monkeypatch, place, code):
+    press(app, "ENTER")
+    status = app.drive.status()
+    status.update(wifi=123_456, ble=654_321, aircraft=5, mesh=7, active_nodes=0)
+    monkeypatch.setattr(app.drive, "status", lambda: status)
+    monkeypatch.setattr(app.square, "notice_text", lambda *_: ("First\nSecond\nThird", gfx.AMBER, place == "top"))
+    language.set_language(code)
+    try:
+        found = {text for text, *_ in on_hat(app, monkeypatch)}
+        assert {"123,456", "654,321", "777,777", "First", "Second", "Third"} <= found
+    finally:
+        language.set_language("en")
+        app.stop_wardrive()
+
+
+def test_hat_lora_only_keeps_mesh_packet_and_receiver_status(app, monkeypatch):
+    press(app, "ENTER")
+    status = app.drive.status()
+    status.update(lora_only=True, mesh=12, lora={"state": "listening", "packets": 345, "detail": "MeshCore"})
+    monkeypatch.setattr(app.drive, "status", lambda: status)
+    app.screen.lora_only = True
+    try:
+        found = {text for text, *_ in on_hat(app, monkeypatch)}
+        assert {"Mesh nodes", "Packets heard", "12", "345", "MeshCore"} <= found
+        assert not {"Wi-Fi", "Bluetooth", "Total found"} & found
+    finally:
+        app.stop_wardrive()
+
+
+def test_r36max_does_not_enter_new_diy_home_or_wardrive_layout(handheld, monkeypatch):
+    monkeypatch.setattr(handheld.square, "hat_home", lambda *_: pytest.fail("R36 is not a Waveshare HAT"))
+    monkeypatch.setattr(handheld.square, "hat_wardrive", lambda *_: pytest.fail("R36 retains its existing wardrive"))
+    handheld.compose()
+    press(handheld, "ENTER")
+    try:
+        found = {text for text, *_ in on_hat(handheld, monkeypatch)}
+        assert "Rows" in found and "Total found" not in found
+    finally:
+        handheld.stop_wardrive()
 
 
 def test_hat_throws_a_wardrive_away_with_the_stick_after_asking_once(app, drawn):
@@ -320,8 +413,10 @@ def test_hat_throws_a_wardrive_away_with_the_stick_after_asking_once(app, drawn)
     assert list(app.logs_dir.glob(".quartermaster_*.part"))
     press(app, "ENTER", "RIGHT", "ENTER", "RIGHT", "ENTER")
     assert not app.wardriving and isinstance(app.screen, screens.Home)
-    assert app.toast_text == "Wardrive thrown away. Nothing was saved."
-    assert [path for path in app.root.rglob("*") if path.is_file() and path.name != "config.json"] == []
+    assert app.toast_text == "Wardrive thrown away. Recording not kept."
+    assert [path for path in app.root.rglob("*") if path.is_file()
+            and path.name != "config.json" and not (path.parent == app.root and
+                 (path.name == "wifi-names.json" or path.name.startswith(".wifi-names-")))] == []
 
 
 def test_optional_battery_and_receivers_on_wardrive(app, drawn, monkeypatch):
@@ -331,7 +426,7 @@ def test_optional_battery_and_receivers_on_wardrive(app, drawn, monkeypatch):
     assert "17%" in screen_text(app, drawn)
     press(app, "ENTER")
     status = app.drive.status()
-    status.update(aircraft=23, adapters=status["adapters"] + [{"method": "node"}])
+    status.update(aircraft=23, active_nodes=1, adapters=status["adapters"] + [{"method": "node"}])
     monkeypatch.setattr(app.drive, "status", lambda: status)
     assert "Aircraft 23 · 1 node" in screen_text(app, drawn)
     press(app, "ENTER", "ENTER")
@@ -594,6 +689,21 @@ def test_the_hat_logs_tell_an_aircraft_log_from_a_wardrive_and_say_when_an_uploa
     press(app, "DOWN")
     found = [(text, fill) for text, _, _, fill in on_hat(app, monkeypatch)]
     assert ("AIR", gfx.GOLD) in found and ("waiting", gfx.AMBER) in found and ("refused", gfx.RED) not in found
+
+
+@pytest.mark.parametrize("suffix", ["summary.csv", "nofix.csv"])
+def test_the_hat_marks_local_recordings_and_omits_the_upload_action(app, monkeypatch, suffix):
+    app.logs_dir.mkdir(parents=True, exist_ok=True)
+    (app.logs_dir / ("quartermaster_20261118-110640." + suffix)).write_text("MAC\n")
+    app.open("Logs")
+    found = [(text, fill) for text, _, _, fill in on_hat(app, monkeypatch)]
+    assert ("LOCAL", gfx.AMBER) in found
+    assert "U" not in {key for key, _ in app.screen.hints(app)}
+    assert app.compose().size == (app.display.width, app.display.height)
+    monkeypatch.setattr(app, "is_active_log", lambda path: True)
+    app.stale()
+    found = [(text, fill) for text, _, _, fill in on_hat(app, monkeypatch)]
+    assert ("REC", gfx.RED) in found and ("LOCAL", gfx.AMBER) not in found
 
 
 def test_up_scrolls_a_long_question_back_at_once_however_far_down_was_pressed(app, drawn):

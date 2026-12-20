@@ -58,7 +58,8 @@ def radios(app):
 
 def test_radio_lists_listen_before_the_stick_and_says_whether_it_can_play(tmp_path, drawn):
     app = listen_app(tmp_path)
-    assert [entry[0] for entry in radio_screens.entries(app)] == ["aircraft", "lora", "listen", "stick", "spectrum"]
+    assert [entry[0] for entry in radio_screens.entries(app)] == ["aircraft", "lora", "listen", "stick", "spectrum",
+                                                              "hackrf"]
     assert listen_screens.value(app) == ("Ready", gfx.GOLD)
     press(app, "A", "DOWN", "DOWN")
     text = screen_text(app, drawn).split("\n")

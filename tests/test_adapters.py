@@ -9,7 +9,7 @@ from tests.test_ui import make_app, press, screen_text
 
 ROOT = Path(__file__).resolve().parents[1]
 PI = "6.18.39+rpt-rpi-v8"
-POWER_LINE = "[   12.3] mt7921u 1-1.2:1.0: vendor request req:63 off:0000 failed:-110\n"
+USB_TIMEOUT_LINE = "[   12.3] mt7921u 1-1.2:1.0: vendor request req:63 off:0000 failed:-110\n"
 
 
 class Run:
@@ -135,14 +135,88 @@ def test_each_reason_an_adapter_does_not_start_is_told_apart(tmp_path):
     assert hardware.stall_words(installed)[1] == "Firmware missing. This system needs newer firmware."
     runner = Run(returncode=1)
     assert why(item("0e8d:7961"), where, runner)["why"] == hardware.STALLED and runner.calls == ["dmesg", "journalctl"]
-    assert why(item("0e8d:7961"), where, Run(POWER_LINE))["why"] == hardware.POWER
-    assert why(item("0e8d:7961", port="1-1"), where, Run(POWER_LINE))["why"] == hardware.STALLED
-    assert why(item("0e8d:7961", port="1-1.3"), where, Run(POWER_LINE))["why"] == hardware.STALLED
+    assert why(item("0e8d:7961"), where, Run(USB_TIMEOUT_LINE))["why"] == hardware.USB_ERROR
+    assert why(item("0e8d:7961", port="1-1"), where, Run(USB_TIMEOUT_LINE))["why"] == hardware.STALLED
+    assert why(item("0e8d:7961", port="1-1.3"), where, Run(USB_TIMEOUT_LINE))["why"] == hardware.STALLED
     assert why(item("0e8d:7961"), where, Run("hwmon hwmon1: Undervoltage detected!\n"))["why"] == hardware.POWER
     alarm = tmp_path / "hwmon" / "hwmon1"
     alarm.mkdir(parents=True)
     (alarm / "in0_lcrit_alarm").write_text("1\n")
     assert why(item("0e8d:7961"), where)["why"] == hardware.POWER
+
+
+def test_bluetooth_reset_and_wifi_firmware_timeout_do_not_prove_low_power(tmp_path):
+    where = system(tmp_path, aliases=[("0e8d:7961", "mt7921u")],
+                   firmware=["mediatek/WIFI_RAM_CODE_MT7961_1.bin"])
+    log = ("Bluetooth: hci1: command 0x0c45 tx timeout\n"
+           "usb 1-1.2: reset high-speed USB device number 4 using dwc2\n"
+           "mt7921u 1-1.2:1.3: vendor request req:63 off:4208 failed:-110\n"
+           "mt7921u 1-1.2:1.3: Failed to send patch\n"
+           "mt7921u 1-1.2:1.3: Failed to get patch semaphore\n"
+           "mt7921u 1-1.2:1.3: hardware init failed\n")
+    runner = Run(log)
+    result = why(item("0e8d:7961"), where, runner)
+    assert result["why"] == hardware.USB_ERROR
+    assert str(hardware.stall_words(result)[1]) == \
+        "USB initialization error. Save, replug, and check kernel logs."
+    assert runner.calls == ["dmesg"], "diagnosis must not reset USB or disable Bluetooth"
+    # Preserve the existing general trouble predicate used by callers that do
+    # not distinguish voltage alarms from transport failures.
+    assert hardware.power_trouble("1-1.2", Run(log), where["hwmon"]) is True
+    assert why(item("0e8d:7961", port="1-1.3"), where, Run(log))["why"] == hardware.STALLED
+    for alarm in ("hwmon hwmon1: Undervoltage detected!\n", "usb usb1-port2: over-current condition\n"):
+        for evidence in (alarm + log, log + alarm):
+            assert why(item("0e8d:7961"), where, Run(evidence))["why"] == hardware.POWER
+
+
+def test_startup_transport_timeouts_and_unreadable_logs_keep_distinct_evidence(tmp_path):
+    for line in (USB_TIMEOUT_LINE, "usb 1-1.2: device descriptor read/64, error -71\n",
+                 "usb 1-1.2: device not accepting address 4, error -71\n"):
+        assert hardware.startup_trouble("1-1.2", Run(line), tmp_path) == hardware.USB_ERROR
+        assert hardware.startup_trouble("1-1.3", Run(line), tmp_path) == ""
+    assert hardware.startup_trouble("1-1.2", Run(returncode=1), tmp_path) is None
+    assert hardware.power_trouble("1-1.2", Run(returncode=1), tmp_path) is None
+    assert hardware.power_trouble("1-1.2", Run("unrelated kernel message\n"), tmp_path) is False
+
+
+def test_isolated_mt7921_init_failure_needs_the_matching_current_attachment(tmp_path):
+    from quartermaster.system import powerguard
+    where = system(tmp_path, aliases=[("0e8d:7961", "mt7921u")],
+                   firmware=["mediatek/WIFI_RAM_CODE_MT7961_1.bin"])
+    adapter = item("0e8d:7961", plugged="9")
+    new = "usb 1-1.2: new high-speed USB device number 9 using dwc2\n"
+    old = new.replace("number 9", "number 7")
+    gone = "usb 1-1.2: USB disconnect, device number 7\n"
+    failure = "mt7921u 1-1.2:1.3: hardware init failed\n"
+    runner = Run(new + failure)
+    result = why(adapter, where, runner)
+    assert result["why"] == hardware.USB_ERROR
+    assert str(hardware.stall_words(result)[1]) == \
+        "USB initialization error. Save, replug, and check kernel logs."
+    assert runner.calls == ["dmesg"]
+    assert not powerguard.GUARD_LOG.search(failure), "a startup hint must not become a Power guard trigger"
+
+    for port in ("1-1.3", "1-1", "1-1.20", "1-1.2.1"):
+        assert why(adapter, where, Run(new + failure.replace("1-1.2:", port + ":")))["why"] == hardware.STALLED
+    assert why(adapter, where, Run(new + failure.replace("mt7921u", "other_driver")))["why"] == hardware.STALLED
+    # A missing attachment marker cannot establish that an isolated line is current.
+    for log in (failure, old + failure, old + failure + gone, old + failure + gone + new,
+                gone + failure, new + failure + gone, new + failure + new.replace("number 9", "number 10")):
+        assert why(adapter, where, Run(log))["why"] == hardware.STALLED
+    for port in ("1-1.3", "1-1.20", "1-1", "1-1.2.1"):
+        other = new.replace("1-1.2:", port + ":") + gone.replace("1-1.2:", port + ":")
+        assert why(adapter, where, Run(new + failure + other))["why"] == hardware.USB_ERROR
+
+
+def test_isolated_mt7921_init_failure_retains_explicit_power_alarm_priority(tmp_path):
+    where = system(tmp_path, aliases=[("0e8d:7961", "mt7921u")],
+                   firmware=["mediatek/WIFI_RAM_CODE_MT7961_1.bin"])
+    adapter = item("0e8d:7961", plugged="9")
+    new = "usb 1-1.2: new high-speed USB device number 9 using dwc2\n"
+    failure = "mt7921u 1-1.2:1.3: hardware init failed\n"
+    for alarm in ("hwmon hwmon1: Undervoltage detected!\n", "usb usb1-port2: over-current condition\n"):
+        for evidence in (new + alarm + failure, new + failure + alarm):
+            assert why(adapter, where, Run(evidence))["why"] == hardware.POWER
 
 
 def test_each_realtek_usb_id_names_the_linux_that_brought_it(tmp_path):
@@ -298,20 +372,20 @@ def test_the_package_brings_usb_modeswitch_and_the_wifi_firmware():
     assert needed - {"firmware-misc-nonfree"} <= set(build_deb.WIFI_FIRMWARE)
 
 
-def test_only_power_trouble_since_the_adapter_was_plugged_in_counts(tmp_path):
+def test_only_startup_trouble_since_the_adapter_was_plugged_in_counts(tmp_path):
     where = system(tmp_path, aliases=[("0e8d:7961", "mt7921u")], firmware=["mediatek/WIFI_RAM_CODE_MT7961_1.bin"])
     plugged = item("0e8d:7961", plugged="9")
     new = "[   40.0] usb 1-1.2: new high-speed USB device number 9 using dwc2\n"
     gone = "[   30.0] usb 1-1.2: USB disconnect, device number 7\n"
     undervoltage = "[    5.0] hwmon hwmon1: Undervoltage detected!\n"
-    assert why(plugged, where, Run(POWER_LINE + gone + new))["why"] == hardware.STALLED
+    assert why(plugged, where, Run(USB_TIMEOUT_LINE + gone + new))["why"] == hardware.STALLED
     assert why(plugged, where, Run(undervoltage + new))["why"] == hardware.STALLED
-    assert why(plugged, where, Run(new + POWER_LINE))["why"] == hardware.POWER
+    assert why(plugged, where, Run(new + USB_TIMEOUT_LINE))["why"] == hardware.USB_ERROR
     assert why(plugged, where, Run(new + undervoltage))["why"] == hardware.POWER
-    assert why(item("0e8d:7961"), where, Run(POWER_LINE + gone))["why"] == hardware.STALLED
-    assert why(item("0e8d:7961"), where, Run(gone + POWER_LINE))["why"] == hardware.POWER
+    assert why(item("0e8d:7961"), where, Run(USB_TIMEOUT_LINE + gone))["why"] == hardware.STALLED
+    assert why(item("0e8d:7961"), where, Run(gone + USB_TIMEOUT_LINE))["why"] == hardware.USB_ERROR
     other = "[   41.0] usb 1-1.3: new high-speed USB device number 9 using dwc2\n"
-    assert why(plugged, where, Run(new + POWER_LINE + other))["why"] == hardware.POWER
+    assert why(plugged, where, Run(new + USB_TIMEOUT_LINE + other))["why"] == hardware.USB_ERROR
 
 
 def test_an_adapter_that_leaves_its_driver_disc_gets_its_own_few_seconds(monkeypatch):
