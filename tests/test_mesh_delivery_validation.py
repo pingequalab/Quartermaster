@@ -159,11 +159,15 @@ def test_wardrift_acceptance_totals_and_receipt_survive_final_checkpoint_retry(t
 
     monkeypatch.setattr(uploads, "_request", request)
     up = uploads.Uploader(tmp_path, {}, accounts_path=key_path)
+    info = path.stat()
+    source = {"size": info.st_size, "mtime_ns": info.st_mtime_ns}
+    assert up.ledger.bind_source(path.name, "wardrift", source, 123)
     # Simulate interruption after the final durable checkpoint, before the terminal outcome is recorded.
     outcome = uploads.upload("wardrift", path, KEYS,
                              progress=lambda part: up.ledger.record(path.name, "wardrift", part, 123))
     assert outcome.detail == "Wardrift confirmed 3 nodes; 2 reports accepted"
     assert up.ledger.entry(path.name, "wardrift")["sent"] == 3
+    assert uploads.Ledger(up.ledger.path).entry(path.name, "wardrift")["source"] == source
     restarted = uploads.Uploader(tmp_path, {}, accounts_path=key_path)
     assert restarted.run_pass() is False and len(requests) == 3
     entry = restarted.ledger.entry(path.name, "wardrift")

@@ -158,7 +158,7 @@ def test_failed_processing_is_visible_and_keeps_original_file(tmp_path, monkeypa
 
 def test_unsaved_queued_job_pauses_requests_until_storage_recovers(tmp_path, monkeypatch):
     path, key_path = setup_upload(tmp_path)
-    requests, failing = [], [True]
+    requests, failing = [], [False]
     replace = os.replace
 
     def save(source, target):
@@ -169,6 +169,11 @@ def test_unsaved_queued_job_pauses_requests_until_storage_recovers(tmp_path, mon
     def request(method, url, headers, parts=(), **kwargs):
         requests.append(method)
         if method == "POST":
+            info = path.stat()
+            bound = uploads.Ledger(tmp_path / "uploads.json").entry(path.name, "wdgwars")
+            assert bound["source"] == {"size": info.st_size, "mtime_ns": info.st_mtime_ns}
+            assert "job" not in bound
+            failing[0] = True  # Lose the queued-job receipt save, not the pre-send binding.
             return 202, b'{"ok":true,"job_id":7}'
         assert uploads.Ledger(tmp_path / "uploads.json").entry(path.name, "wdgwars")["job"] == 7
         return reply({"ok": True, "status": "done", "result": {}})
@@ -185,6 +190,7 @@ def test_unsaved_queued_job_pauses_requests_until_storage_recovers(tmp_path, mon
 @pytest.mark.parametrize("aircraft", [False, True])
 def test_old_queued_success_is_migrated_and_polled_without_resubmitting(tmp_path, monkeypatch, aircraft):
     path, key_path = setup_upload(tmp_path, aircraft)
+    before = path.read_bytes()
     ledger_path = tmp_path / "uploads.json"
     old = {path.name: {"wdgwars": {"state": uploads.DONE, "detail": "WDGWars has it (job 77)", "ref": "77"}}}
     ledger_path.write_text(json.dumps(old))
@@ -201,7 +207,15 @@ def test_old_queued_success_is_migrated_and_polled_without_resubmitting(tmp_path
     up = uploads.Uploader(tmp_path, {}, accounts_path=key_path)
     assert up.ledger.unsaved and up.run_pass() is True
     up = uploads.Uploader(tmp_path, {}, accounts_path=key_path)
-    assert up.run_pass() is False and up.ledger.state(path.name, "wdgwars") == uploads.DONE
+    assert up.run_pass() is False
+    entry = up.ledger.entry(path.name, "wdgwars")
+    if aircraft:
+        assert entry["state"] == uploads.REJECTED and entry["review"] is True
+        assert entry["job"] == 77 and entry["job_result"] == uploads.DONE
+        assert "source" not in entry and "Batch history needs review" in entry["detail"]
+    else:
+        assert entry["state"] == uploads.DONE and "job" not in entry
+    assert up.run_pass() is False and path.read_bytes() == before
     assert requests == [("GET", uploads.ENDPOINTS["wdgwars"] + "/api/v2/upload-job/77")] * 2
 
 

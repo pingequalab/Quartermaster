@@ -829,6 +829,11 @@ class Ledger:
         state = clean.get("state", "")
         if state not in (*SETTLED, AUTH, RETRY):
             return self._held(clean)
+        if "source" in clean and not self._valid_source(clean["source"]):
+            if state in (DONE, DUPLICATE, NOTHING):
+                clean.pop("source", None)
+            else:
+                return self._held(clean)
         # A damaged display/attempt counter must not invalidate a confirmed receipt. Progress, however,
         # decides which records would be sent next: preserve it for review instead of resetting to zero.
         if state in SETTLED:
@@ -842,6 +847,8 @@ class Ledger:
                     intent["failures"] > MAX_MANUAL_FAILURES or intent["polls"] > JOB_POLL_LIMIT:
                 clean.pop("manual", None)
                 return self._held(clean)
+            if "source" not in clean and clean.get("job_review") is not True:
+                clean["source"] = {key: intent[key] for key in ("size", "mtime_ns")}
         if "job" in clean and (type(clean["job"]) is not int or clean["job"] <= 0):
             return self._held(clean)
         if "job_review" in clean:
@@ -877,7 +884,21 @@ class Ledger:
             out = dict(entry) if isinstance(entry, dict) else {}
             if isinstance(out.get("manual"), dict):
                 out["manual"] = dict(out["manual"])
+            if isinstance(out.get("source"), dict):
+                out["source"] = dict(out["source"])
             return out
+
+    @staticmethod
+    def _valid_source(source):
+        return isinstance(source, dict) and set(source) == {"size", "mtime_ns"} and \
+            all(type(source[key]) is int and source[key] >= 0 for key in source)
+
+    @classmethod
+    def _unbound_partial(cls, entry):
+        held = cls._held(entry)
+        held.pop("manual", None)
+        held["detail"] = "Partial upload has no saved file identity. Check the saved file and site before retrying"
+        return held
 
     def authorize(self, pairs, now):
         """Persist the explicit file/destination snapshot without changing its receipts."""
@@ -889,19 +910,64 @@ class Ledger:
                 entry = self.data.setdefault(name, {}).setdefault(service, {})
                 if entry.get("state") in SETTLED or entry.get("review"):
                     continue
+                if "source" in entry and not self._valid_source(entry["source"]):
+                    self.data[name][service] = self._held(entry)
+                    changed = True
+                    continue
                 intent = entry.get("manual")
-                if isinstance(intent, dict) and (intent["size"], intent["mtime_ns"]) != (size, mtime_ns):
+                source = entry.get("source", intent if entry.get("job_review") is not True else None)
+                if isinstance(source, dict) and (source["size"], source["mtime_ns"]) != (size, mtime_ns):
                     self.data[name][service] = self._changed_file(entry)
+                    changed = True
+                    continue
+                if source is None and entry.get("sent", 0) > 0 and "job" not in entry:
+                    self.data[name][service] = self._unbound_partial(entry)
                     changed = True
                     continue
                 entry.setdefault("state", RETRY)
                 entry.setdefault("detail", "Queued for upload")
                 entry.setdefault("time", int(now))
+                if source is not None or "job" not in entry:
+                    entry["source"] = dict(size=size, mtime_ns=mtime_ns)
+                elif adsb.is_aircraft(name):
+                    entry["job_review"] = True
                 entry["manual"] = dict(token=uuid.uuid4().hex, size=size, mtime_ns=mtime_ns, failures=0, polls=0)
                 admitted.append((name, service))
             if admitted or changed:
                 self._save()
             return tuple(admitted) if not self.unsaved else ()
+
+    def bind_source(self, name, service, source, now):
+        """Bind newly submitted contents, never invent identity for an old partial receipt."""
+        with self.lock:
+            if self._read_failed or not self._valid_source(source):
+                return False
+            entry = self.data.setdefault(name, {}).setdefault(service, {})
+            if entry.get("state") in SETTLED or entry.get("review"):
+                return False
+            previous = entry.get("source")
+            if previous is not None:
+                if previous != source:
+                    self.data[name][service] = self._changed_file(entry)
+                    self._save()
+                    return False
+            elif type(entry.get("job")) is int and entry["job"] > 0:
+                # Existing accepted jobs can still be checked. An aircraft job
+                # must not continue with later parts whose identity is unknown.
+                if adsb.is_aircraft(name):
+                    entry["job_review"] = True
+                    self._save()
+            elif entry.get("sent", 0) > 0:
+                self.data[name][service] = self._unbound_partial(entry)
+                self._save()
+                return False
+            else:
+                entry.setdefault("state", RETRY)
+                entry.setdefault("detail", "Queued for upload")
+                entry.setdefault("time", int(now))
+                entry["source"] = dict(source)
+                self._save()
+            return not self.unsaved
 
     @classmethod
     def _changed_file(cls, entry):
@@ -1005,7 +1071,11 @@ class Ledger:
                             # what remains, using the same validation as a
                             # loaded pending entry. Invalid progress is held
                             # for review rather than reset to its first part.
-                            services[service] = self._clean_entry(file_name, service, dict(entry, state=RETRY))
+                            pending = self._clean_entry(file_name, service, dict(entry, state=RETRY))
+                            if not pending.get("review") and pending.get("sent", 0) > 0 and \
+                                    "job" not in pending and "source" not in pending:
+                                pending = self._unbound_partial(pending)
+                            services[service] = pending
                         else:
                             del services[service]
                         changed = True
@@ -1232,6 +1302,21 @@ class Uploader:
         return intent["failures"] < MAX_MANUAL_FAILURES and (
             "job" not in entry or intent["polls"] < JOB_POLL_LIMIT)
 
+    @staticmethod
+    def _file_source(path):
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        return dict(size=stat.st_size, mtime_ns=stat.st_mtime_ns)
+
+    def _record_progress(self, path, service, outcome, source):
+        if not path.exists():
+            return False
+        changed = source is not None and self._file_source(path) != source
+        saved = self.ledger.record(path.name, service, outcome, self.clock(), file_changed=changed)
+        return saved and not changed
+
     def _manual_work(self):
         services = [s for s in keys.ready(keys.load(self.accounts_path)) if s not in self.blocked]
         return {(path.name, service) for path in self.logs() for service in services
@@ -1306,6 +1391,16 @@ class Uploader:
                             self._pass_limited = True
                             self._resume_path = path.name
                             return True
+                        source = self._file_source(path)
+                        if source is None:
+                            continue
+                        if not self.ledger.bind_source(path.name, service, source, self.clock()):
+                            if self.ledger.unsaved:
+                                self._ordinary_retry = True
+                                return True
+                            continue
+                        entry = self.ledger.entry(path.name, service)
+                        source = entry.get("source")
                         # Eligibility checks and concurrent manual actions can dirty
                         # the ledger after the pass began. Never start another request
                         # until that updated authorization/history is durable.
@@ -1324,8 +1419,7 @@ class Uploader:
                             extra["job_only"] = True
                         elif mesh.is_mesh(path) or adsb.is_aircraft(path):
                             extra.update({"sent": entry.get("sent", 0),
-                                     "progress": lambda outcome: path.exists() and
-                                     self.ledger.record(path.name, service, outcome, self.clock())})
+                                     "progress": lambda outcome: self._record_progress(path, service, outcome, source)})
                             if mesh.is_mesh(path) and service == "wardrift":
                                 extra["reporter"] = self.reporter
                             extra["counts"] = entry.get("counts")
@@ -1340,13 +1434,8 @@ class Uploader:
                         intent = entry.get("manual")
                         receipt_options = dict(manual_token=intent["token"],
                             job_polls=self._job_polls.get(job_key, 0)) if isinstance(intent, dict) else {}
-                        if isinstance(intent, dict):
-                            try:
-                                current_stat = path.stat()
-                                receipt_options["file_changed"] = (current_stat.st_size, current_stat.st_mtime_ns) != (
-                                    intent["size"], intent["mtime_ns"])
-                            except OSError:
-                                receipt_options["file_changed"] = True
+                        if source is not None:
+                            receipt_options["file_changed"] = self._file_source(path) != source
                         # A concurrent admission/checkpoint save failure cannot erase
                         # the receipt from a request already in flight. Record it in
                         # memory and attempt one durable save before any further send.

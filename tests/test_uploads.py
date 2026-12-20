@@ -510,7 +510,7 @@ def test_an_upload_list_that_cannot_be_saved_is_noted_and_holds_the_uploads_unti
     accounts.save({"wdgwars_key": "f" * 64}, acc)
     monkeypatch.setattr(faults, "path", tmp_path / "errors.log")
     real = os.replace
-    full = [True]
+    full = [False]
 
     def replace(src, dst):
         if full[0] and str(dst).endswith("uploads.json"):
@@ -520,11 +520,17 @@ def test_an_upload_list_that_cannot_be_saved_is_noted_and_holds_the_uploads_unti
     sends = []
 
     def sender(service, path, *args, **kwargs):
+        info = path.stat()
+        bound = uploads.Ledger(tmp_path / "uploads.json").entry(path.name, service)
+        assert bound["source"] == {"size": info.st_size, "mtime_ns": info.st_mtime_ns}
+        if not sends:
+            full[0] = True  # The initial binding saved; now fail the delivery receipt.
         sends.append(path.name)
         return uploads.Outcome(uploads.DONE, "ok")
     up = uploads.Uploader(tmp_path, {}, accounts_path=acc, sender=sender)
     assert up.run_pass() is True and len(sends) == 1
-    assert not (tmp_path / "uploads.json").exists() and not (tmp_path / ".uploads.json").exists()
+    assert uploads.Ledger(tmp_path / "uploads.json").state(sends[0], "wdgwars") == uploads.RETRY
+    assert not (tmp_path / ".uploads.json").exists()
     assert "Saving the upload list" in (tmp_path / "errors.log").read_text()
     assert up.run_pass() is True and len(sends) == 1
     full[0] = False

@@ -359,22 +359,204 @@ def test_result_of_inflight_request_does_not_charge_new_manual_retry_budget(tmp_
 
 @pytest.mark.parametrize("name,service,counts", CURSORS)
 @pytest.mark.parametrize("restart", [False, True])
-def test_named_retry_preserves_confirmed_air_and_mesh_progress(tmp_path, name, service, counts, restart):
+@pytest.mark.parametrize("initial_auto", [False, True])
+def test_named_retry_preserves_confirmed_air_and_mesh_progress(tmp_path, name, service, counts, restart, initial_auto):
     calls = []
 
     def sender(site, path, *args, **kwargs):
         calls.append((path.name, site, kwargs.get("sent"), kwargs.get("counts")))
+        if len(calls) == 1:
+            return uploads.Outcome(uploads.REJECTED, "Later batch refused", sent=2, counts=counts)
         return uploads.Outcome(uploads.DONE, "Remaining records confirmed")
 
     up = make_uploader(tmp_path, sender, names=(name,), keys={service + "_key": KEYS[service + "_key"]})
-    up.ledger.record(name, service, uploads.Outcome(uploads.REJECTED, "Later batch refused", sent=2,
-                                                  counts=counts), up.clock())
-    up.send_again(name)
+    up.cfg["auto_upload"] = initial_auto
+    if not initial_auto:
+        up.kick(manual=True)
+    run_worker(up, passes=1)
+    assert up.ledger.state(name, service) == uploads.REJECTED
     if restart:
         up = make_uploader(tmp_path, sender, names=(name,))
+    up.send_again(name)
     run_worker(up)
-    assert calls == [(name, service, 2, counts)]
+    assert calls == [(name, service, 0, None), (name, service, 2, counts)]
     assert_done(up, {(name, service)})
+
+
+@pytest.mark.parametrize("name,service,counts", CURSORS)
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("automatic", [False, True])
+def test_rejected_partial_replacement_cannot_reuse_original_cursor(tmp_path, name, service, counts, restart, automatic):
+    calls = []
+
+    def sender(site, path, *args, **kwargs):
+        calls.append((path.name, site, kwargs.get("sent"), kwargs.get("counts")))
+        return uploads.Outcome(uploads.REJECTED, "Later batch refused", sent=2, counts=counts) if len(calls) == 1 else \
+            uploads.Outcome(uploads.DONE, "Replacement must not reach sender")
+
+    up = make_uploader(tmp_path, sender, names=(name,), keys={service + "_key": KEYS[service + "_key"]})
+    up.cfg["auto_upload"] = automatic
+    if not automatic:
+        up.kick(manual=True)
+    run_worker(up, passes=1)
+    (up.logs_dir / name).write_bytes(b"replacement recording with different contents and size\n")
+    if restart:
+        up = make_uploader(tmp_path, sender, names=(name,))
+        up.cfg["auto_upload"] = automatic
+    if automatic:
+        up.ledger.reopen(name)
+    else:
+        up.send_again(name)
+    run_worker(up, passes=4)
+    assert calls == [(name, service, 0, None)]
+    held = up.ledger.entry(name, service)
+    assert held["state"] == uploads.REJECTED and held.get("review") is True
+    assert held["sent"] == 2 and held["counts"] == counts
+
+
+@pytest.mark.parametrize("name,service,counts", CURSORS)
+def test_rejected_partial_file_binding_alone_does_not_authorize_auto_off_submission(tmp_path, name, service, counts):
+    calls = []
+
+    def sender(site, path, *args, **kwargs):
+        calls.append((path.name, site))
+        return uploads.Outcome(uploads.REJECTED, "Later batch refused", sent=2, counts=counts)
+
+    up = make_uploader(tmp_path, sender, names=(name,), keys={service + "_key": KEYS[service + "_key"]})
+    up.kick(manual=True)
+    run_worker(up, passes=1)
+    restarted = make_uploader(tmp_path, sender, names=(name,))
+    restarted.ledger.reopen(name)
+    run_worker(restarted, passes=4)
+    assert calls == [(name, service)]
+
+
+def rejected_with_binding(root, name, service, counts):
+    up = make_uploader(root, lambda *a, **kw: uploads.Outcome(uploads.REJECTED, "Later part refused",
+                       sent=2, counts=counts), names=(name,), keys={service + "_key": KEYS[service + "_key"]})
+    up.kick(manual=True)
+    run_worker(up, passes=1)
+    stored = json.loads(up.ledger.path.read_text())
+    assert stored[name][service]["state"] == uploads.REJECTED
+    assert stored[name][service]["source"] == {"size": (up.logs_dir / name).stat().st_size,
+                                              "mtime_ns": (up.logs_dir / name).stat().st_mtime_ns}
+    return up, stored
+
+
+@pytest.mark.parametrize("name,service,counts", CURSORS)
+@pytest.mark.parametrize("named", [False, True])
+def test_unbound_legacy_rejected_partial_is_held_on_first_retry(tmp_path, name, service, counts, named):
+    up, stored = rejected_with_binding(tmp_path, name, service, counts)
+    stored[name][service].pop("source")
+    assert "manual" not in stored[name][service]
+    up.ledger.path.write_text(json.dumps(stored))
+    calls = []
+    restarted = make_uploader(tmp_path, lambda *a, **kw: calls.append(kw) or uploads.Outcome(uploads.DONE),
+                              names=(name,))
+    restarted.send_again(name if named else None)
+    run_worker(restarted, passes=3)
+    assert calls == []
+    held = restarted.ledger.entry(name, service)
+    assert held["state"] == uploads.REJECTED and held.get("review") is True
+    assert held["sent"] == 2 and held["counts"] == counts
+
+
+@pytest.mark.parametrize("name,service,counts", CURSORS)
+@pytest.mark.parametrize("binding", [None, [], {"size": True, "mtime_ns": 1},
+                                     {"size": -1, "mtime_ns": 1}, {"size": 1, "mtime_ns": "1"}])
+def test_malformed_persisted_binding_cannot_authorize_a_partial_upload(tmp_path, name, service, counts, binding):
+    up, stored = rejected_with_binding(tmp_path, name, service, counts)
+    stored[name][service]["source"] = binding
+    up.ledger.path.write_text(json.dumps(stored))
+    calls = []
+    restarted = make_uploader(tmp_path, lambda *a, **kw: calls.append(kw) or uploads.Outcome(uploads.DONE),
+                              names=(name,))
+    restarted.cfg["auto_upload"] = True
+    restarted.kick(manual=True)
+    restarted.send_again()  # Global retry must preserve the malformed-history review gate.
+    run_worker(restarted, passes=3)
+    assert calls == []
+    held = restarted.ledger.entry(name, service)
+    assert held["state"] == uploads.REJECTED and held.get("review") is True
+    assert held["sent"] == 2 and held["counts"] == counts
+
+
+@pytest.mark.parametrize("name,service,counts", CURSORS)
+def test_unbound_legacy_pending_cursor_cannot_post_more_parts(tmp_path, name, service, counts):
+    calls = []
+    up = make_uploader(tmp_path, lambda *a, **kw: calls.append(kw) or uploads.Outcome(uploads.DONE),
+                       names=(name,), keys={service + "_key": KEYS[service + "_key"]})
+    up.ledger.path.write_text(json.dumps({name: {service: {"state": uploads.RETRY, "sent": 2, "counts": counts}}}))
+    up.ledger = uploads.Ledger(up.ledger.path)
+    up.cfg["auto_upload"] = True
+    run_worker(up, passes=3)
+    assert calls == []
+    assert up.ledger.entry(name, service).get("review") is True
+
+
+def test_unbound_legacy_air_job_remains_status_only_and_does_not_settle_file(tmp_path):
+    name, service, counts = CURSORS[0]
+    calls = []
+
+    def sender(site, path, *args, **kwargs):
+        calls.append((kwargs.get("job"), kwargs.get("job_only")))
+        return uploads.Outcome(uploads.DONE, "Original job confirmed", counts={"new": 2})
+
+    up = make_uploader(tmp_path, sender, names=(name,), keys={service + "_key": KEYS[service + "_key"]})
+    up.ledger.path.write_text(json.dumps({name: {service: {"state": uploads.RETRY, "job": 53,
+                                                        "sent": 2, "counts": counts}}}))
+    up.ledger = uploads.Ledger(up.ledger.path)
+    run_worker(up, passes=3)
+    assert calls == [(53, True)]
+    held = up.ledger.entry(name, service)
+    assert held["state"] == uploads.REJECTED and held.get("review") is True
+    assert held["job"] == 53 and held["sent"] == 2
+
+
+@pytest.mark.parametrize("name,service,counts", CURSORS)
+def test_valid_manual_fingerprint_can_restore_binding_without_new_authorization(tmp_path, name, service, counts):
+    calls = []
+
+    def sender(site, path, *args, **kwargs):
+        calls.append((kwargs.get("sent"), kwargs.get("counts")))
+        return uploads.Outcome(uploads.RETRY, "Temporary failure after confirmed part", sent=2, counts=counts) \
+            if len(calls) == 1 else uploads.Outcome(uploads.DONE)
+
+    up = make_uploader(tmp_path, sender, names=(name,), keys={service + "_key": KEYS[service + "_key"]})
+    up.kick(manual=True)
+    run_worker(up, passes=1)
+    stored = json.loads(up.ledger.path.read_text())
+    assert "manual" in stored[name][service]
+    stored[name][service].pop("source")
+    up.ledger.path.write_text(json.dumps(stored))
+    restarted = make_uploader(tmp_path, sender, names=(name,))
+    run_worker(restarted, passes=3)
+    assert calls == [(0, None), (2, counts)]
+    assert_done(restarted, {(name, service)})
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_midbatch_progress_stops_on_changed_contents_and_preserves_confirmed_receipt(tmp_path, automatic):
+    name, service, counts = CURSORS[2]
+    calls, progress_results = [], []
+
+    def sender(site, path, *args, **kwargs):
+        calls.append(path.name)
+        path.write_bytes(b"replacement received while the multipart sender was running")
+        outcome = uploads.Outcome(uploads.RETRY, "Confirmed earlier part; remaining parts stopped", sent=2,
+                                  counts=counts, ref="partial-receipt")
+        progress_results.append(kwargs["progress"](outcome))
+        return outcome
+
+    up = make_uploader(tmp_path, sender, names=(name,), keys={service + "_key": KEYS[service + "_key"]})
+    up.cfg["auto_upload"] = automatic
+    if not automatic:
+        up.kick(manual=True)
+    run_worker(up, passes=4)
+    assert calls == [name] and progress_results == [False]
+    held = up.ledger.entry(name, service)
+    assert held["state"] == uploads.REJECTED and held.get("review") is True
+    assert held["sent"] == 2 and held["counts"] == counts and held["ref"] == "partial-receipt"
 
 
 @pytest.mark.parametrize("name,service,counts", CURSORS)

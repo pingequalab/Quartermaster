@@ -167,11 +167,16 @@ def test_failed_ledger_save_blocks_later_services_and_retries_even_when_settled(
     sent = []
 
     def sender(service, path, *args, **kwargs):
+        info = path.stat()
+        bound = uploads.Ledger(up.ledger.path).entry(path.name, service)
+        assert bound["source"] == {"size": info.st_size, "mtime_ns": info.st_mtime_ns}
+        if not sent:
+            failing[0] = True  # Fail the receipt save, after the source binding is durable.
         sent.append(service)
         return uploads.Outcome(uploads.DONE)
 
     up = uploads.Uploader(tmp_path, {}, accounts_path=key_path, sender=sender)
-    replace, failing = os.replace, [True]
+    replace, failing = os.replace, [False]
 
     def save(source, destination):
         if destination == up.ledger.path and failing[0]:
@@ -180,6 +185,7 @@ def test_failed_ledger_save_blocks_later_services_and_retries_even_when_settled(
 
     monkeypatch.setattr(uploads.os, "replace", save)
     assert up.run_pass() is True and len(sent) == 1 and up.ledger.unsaved
+    assert uploads.Ledger(up.ledger.path).state(path.name, sent[0]) == uploads.RETRY
     assert up.run_pass() is True and len(sent) == 1
     failing[0] = False
     assert up.run_pass() is False and not up.ledger.unsaved
