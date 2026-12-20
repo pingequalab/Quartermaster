@@ -264,6 +264,7 @@ def forget_radios():
 
 def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
     """Every Wi-Fi interface with what the scanner and the UI need to know about it."""
+    from quartermaster.system import wifi_health
     adapters = []
     try:
         names = sorted(p.name for p in Path(sys_net).iterdir()
@@ -304,6 +305,7 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
                 pass
         label = USB_ADAPTERS.get(usb_id) or DRIVER_CHIPSETS.get(driver) or product or driver or "Wi-Fi adapter"
         adapters.append({
+            "wifi_health": wifi_health.read(name, phy, sys_net=sys_net),
             "interface": name, "phy": phy, "driver": driver, "external": usb is not None, "usb_id": usb_id,
             "product": product, "chipset": DRIVER_CHIPSETS.get(driver, ""), "label": label,
             "bands": list(info["bands"]), "band_label": band_label(info["bands"]), "monitor": info["monitor"],

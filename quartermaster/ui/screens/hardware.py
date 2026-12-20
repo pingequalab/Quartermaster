@@ -8,7 +8,7 @@ from quartermaster.system.language import join_messages
 from quartermaster.aircraft import adsb, hackrf
 from quartermaster.lora import mesh, sx1262
 from quartermaster.nodes.esp32 import NOT_PLUGGED
-from quartermaster.system import hardware, powerguard, radio_choices
+from quartermaster.system import hardware, powerguard, radio_choices, wifi_health
 from quartermaster.ui.gfx import (AMBER, BAND_COLOR, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, LINE,
                                   MUTED, SURFACE, TEXT, W, font)
 from quartermaster.ui.screens.base import TOP, Screen, plural
@@ -87,6 +87,10 @@ class Hardware(Screen):
                 card["right"] = plural(live.get("sweeps") or 0, "sweep")
                 if live.get("active_policy") == "auto-highband":
                     card["bands"] = live.get("active_bands", ())
+            elif wifi_health.words(adapter.get("wifi_health", {})):
+                from quartermaster.ui.screens.radio_assignments import scan_error_words
+                card.update(bands=(), detail=scan_error_words(wifi_health.words(adapter["wifi_health"])),
+                            detail_color=AMBER, right="")
             elif not adapter["bands"]:
                 card.update(detail=ui_message("No usable bands reported"), detail_color=AMBER, right="")
             if deep is not None and not card.get("detail"):

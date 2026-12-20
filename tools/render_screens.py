@@ -60,7 +60,8 @@ DIY = ("menu", "wardrive", "actions", "stop", "stop-no-save", "alert", "hardware
        "stats-wigle", "stats-wdgwars", "stats-wardrift", "keys", "phone-setup", "home-wifi", "keyboard", "aircraft",
        "aircraft-detail", "aircraft-route", "recon", "about", "node-menu", "biscuit", "biscuit-node", "jcmk",
        "jcmk-pairing", "jcmk-node", "nodes", "node-detail", "flashing", "flashed", "pairing",
-       "settings-monitor", "settings-monitor-debug", "performance", "diagnostics", "diagnostics-audio", "radio-assignments", "radio-bands",
+       "settings-monitor", "settings-monitor-debug", "settings-no-gps", "settings-no-gps-options",
+       "performance", "diagnostics", "diagnostics-audio", "radio-assignments", "radio-bands",
        "radio-bluetooth", "logs-aircraft", "logs-mesh-filter")
 NODE_SECONDS = 754
 # What the three sites answer for the pictures of the Stats screens, and how much each main number grew in a week.
@@ -1104,6 +1105,11 @@ def performance_screens(app, shot):
     press(app, "ENTER")
     app.screen.index = next(i for i, item in enumerate(app.screen.options) if item[0] == "debug")
     shot("settings-monitor-debug")
+    app.pop()
+    settings.index = next(i for i, item in enumerate(settings.items) if item[0] == "log_without_fix")
+    shot("settings-no-gps")
+    press(app, "ENTER")
+    shot("settings-no-gps-options")
     app.pop()
     settings.index, settings.top = index, top
     found = {"schema": 1, "seconds": 1800, "gps_missing_seconds": 8, "gps_longest_gap_seconds": 5,

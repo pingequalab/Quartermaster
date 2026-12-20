@@ -79,6 +79,9 @@ SECTIONS = [
          "changed.")),
     ]),
     (ui_message("LOGGING"), [
+        ("log_without_fix", ui_message("Record without GPS"), [("off", ui_message("Off")),
+         ("summary", ui_message("Summary only")), ("rows", ui_message("Summary + local rows"))],
+         ui_message("Optional local records before or between GPS fixes. Unlocated data is never uploaded.")),
         ("log_rows", ui_message("Rows per device"), [("extremes", ui_message("Closest + furthest")), ("track", ui_message("Full track"))],
          ui_message("Closest + furthest keeps two rows per device in a log. Full track adds rows as you move.")),
         ("rssi_step", ui_message("Log when signal changes"), [(2, "2 dB"), (4, "4 dB"), (6, "6 dB"), (10, "10 dB")],

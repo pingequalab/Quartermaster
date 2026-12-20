@@ -31,6 +31,13 @@ def locked(app):
 def scan_error_words(value):
     """Translate controlled setup guidance; leave arbitrary driver errors as data."""
     return status_message(value, (
+        ui_message("Wi-Fi hardware-blocked; check the radio switch"),
+        ui_message("Wi-Fi soft-blocked; enable Wi-Fi in OS settings"),
+        ui_message("Wi-Fi off in NetworkManager; enable Wi-Fi in OS settings"),
+        ui_message("Wi-Fi interface is down; check OS network settings"),
+        ui_message("NetworkManager scan request unavailable"),
+        ui_message("NetworkManager rejected Wi-Fi scan: %s"),
+        ui_message("NetworkManager rejected Wi-Fi scan (exit %d)"),
         ui_message("Selected bands need the updated radio helper"),
         ui_message("Adapter is connected or routed; selected bands are paused"),
         ui_message("Selected bands have no enabled channels on this adapter"),

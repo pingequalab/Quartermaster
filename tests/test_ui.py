@@ -1,7 +1,6 @@
 import http.client
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import threading
@@ -559,17 +558,20 @@ def test_a_logs_folder_that_cannot_be_used_is_said_and_no_wardrive_starts(tmp_pa
     others = [leftover.with_name(".quartermaster_20261116-080000.summary.csv" + end) for end in ("", ".part")]
     for path in [leftover] + others:
         path.write_text("")
-    real = Path.unlink
+    from quartermaster.logbook import recovery
+    real = recovery.preserve
 
-    def unlink(self, *args, **kwargs):
-        if self == leftover:
+    def preserve(path, *args, **kwargs):
+        if path == leftover:
             raise OSError(30, "Read-only file system")
-        return real(self, *args, **kwargs)
+        return real(path, *args, **kwargs)
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "unlink", unlink)
+        patch.setattr(recovery, "preserve", preserve)
         press(app, "W")
     assert app.wardriving and isinstance(app.screen, screens.Wardrive)
-    assert [path.name for path in (tmp_path / "logs").iterdir() if path.name.startswith(".")] == [leftover.name]
+    assert leftover.exists() and not any(path.exists() for path in others)
+    preserved = list((tmp_path / "logs" / ".recovery").iterdir())
+    assert len(preserved) == 2 and all(path.read_text() == "" for path in preserved)
 
 
 def test_the_wardrive_screen_waits_for_the_fix_then_shows_the_counters(tmp_path, drawn):

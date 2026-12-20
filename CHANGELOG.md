@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased issue fixes
+
+- **Optional recording without GPS (#39).** Add Off, Summary only and Summary + local rows under Logging. Off retains the existing wait-for-fix behavior. Opt-in recordings preserve observations with missing coordinates in separate local files, including before the first fix. GPS-qualified WiGLE rows retain their existing rules. Local files have download and delete controls, active-recording protection and no upload destination.
+- **Kali framebuffer startup (#40).** Read complete Linux framebuffer records using the process's 32-bit or 64-bit ABI. Validate RGB565 layout and memory bounds, honor viewport offsets, and release resources after errors. This corrects the undersized fixed-information ioctl buffer reported on Kali CardputerZero. The normal Cardputer display conversion and separate Waveshare drivers remain in place.
+- **Wi-Fi availability (#41).** Report per-radio hardware/software blocks, NetworkManager-disabled Wi-Fi and rejected scan requests instead of showing false successful empty scans. Accepted empty scans remain valid, uncertain requests do not immediately generate duplicates, and radio availability checks are bounded. No radio is automatically unblocked and no Bluetooth driver is disabled.
+- **Compatibility checks and guidance.** Cover both framebuffer ABI layouts, recording transitions and upload exclusions with regression tests. Add Python 3.14 to CI, update all language packs and document the Kali and local-recording workflows.
+
+These changes remain local candidates until package and device acceptance is complete. Monitor mode defaults, scan-band choices, Scout firmware and GPS transport are unchanged by these issue fixes. Physical Kali startup and longer mixed-adapter recordings still require confirmation.
+
 ## Unreleased adapter choices and passive detection updates
 
 - **Per-adapter Wi-Fi bands.** Restore capability-based band choices through Radio assignments and Hardware. Auto keeps the existing allocation policy; All supported bands is a distinct explicit choice. Only compatible USB adapters offer narrower band sets. Preferences follow stable hardware identity, cannot be edited during scanning, and do not reactivate retired unversioned selections.

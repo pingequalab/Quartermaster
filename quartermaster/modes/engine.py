@@ -13,7 +13,7 @@ import time
 
 from quartermaster.aircraft import adsb, hackrf
 from quartermaster.alerts.drive_watch import DriveWatch
-from quartermaster.logbook import wigle
+from quartermaster.logbook import recovery, unlocated, wigle
 from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.positions import FixIndex
 from quartermaster.logbook.timed_position import TimedPositions, timed
@@ -67,11 +67,11 @@ def _second(second):
 
 
 def _utc(epoch):
-    return _second(int(epoch)) if epoch else ""
+    return _second(int(epoch)) if epoch and epoch >= wigle.MIN_EPOCH else ""
 
 
 def _summary_row(d, tracker):
-    best, worst, rows = d.best, d.worst, tracker.log_rows(d)
+    best, worst, rows = d.best or d.unlocated_best, d.worst or d.unlocated_worst, tracker.log_rows(d)
     chosen = d.ends.chosen() if d.ends is not None else None
     if chosen:
         best, worst = chosen[0], chosen[-1]
@@ -322,6 +322,15 @@ class Wardrive:
         self.tracker = Tracker(self.cfg.get("relog_seconds", 30), self.cfg.get("relog_meters", 25),
                                self.cfg.get("rssi_step", 4), accuracy=wigle.accuracy_m, extremes=self.extremes)
         self.writer = None
+        self.log_without_fix = self.cfg.get("log_without_fix", "off") if not self.lora_only else "off"
+        if self.log_without_fix not in ("summary", "rows"):
+            self.log_without_fix = "off"
+        self._local_log = self._local_writer = None
+        self.local_paths = []
+        self.local_rows = 0
+        self._local_saved = False
+        self._local_write_failed = False
+        self._local_checkpoint = 0.0
         self.log_paths = []
         self._made = []
         self._summaries = set()
@@ -344,6 +353,7 @@ class Wardrive:
         self.waiting = False
         self._waited_at = None
         self.skipped_no_fix = 0
+        self._gps_usable = False
         self.ble_error = ""
         self._node_ble_at = None
         self.set_ignore(self.cfg.get("ignore", ()))
@@ -367,6 +377,10 @@ class Wardrive:
         """Names and addresses that are shown but never logged. Takes effect at once."""
         self.ignore_macs, self.ignore_names = ignoring(items)
 
+    def owns_log(self, path):
+        """Every file of a running recording is protected, including local companions and old parts."""
+        return self.state == "running" and unlocated.base(path) in self._made
+
     def elapsed(self):
         """Drive time, counted from the first usable GPS fix."""
         if self._started is None:
@@ -376,7 +390,9 @@ class Wardrive:
     def active_log(self):
         """The file being written right now, which must not be uploaded yet. With extremes, that is the journal."""
         writer = self.writer
-        return writer.path if writer is not None and self.state == "running" else None
+        if self.state != "running":
+            return None
+        return writer.path if writer is not None else unlocated.summary_path(self._local_log) if self._local_log else None
 
     def start(self):
         if self.state == "running":
@@ -384,10 +400,12 @@ class Wardrive:
         self.logs.mkdir(parents=True, exist_ok=True, mode=0o700)
         for leftover in self.logs.glob(".*.summary.csv*"):
             try:
-                leftover.unlink(missing_ok=True)
+                # A spill may be the only record of an unlocated device. Keep it privately after a crash.
+                recovery.preserve(leftover, "unfinished-summary")
             except OSError:
                 pass
         self._recover()
+        unlocated.repair(self.logs)
         try:
             if not self.lora_only:
                 self.wifi_names.start()
@@ -410,6 +428,7 @@ class Wardrive:
         if shutil.disk_usage(self.logs).free < MIN_FREE_BYTES:
             raise RuntimeError("Storage is almost full (under 32 MB free)")
         self._taken.update(wigle.companion_log_names(self.logs))
+        self._taken.update(unlocated.reserved_names(self.logs))
         if self.lora_only:
             if not self._mesh_wanted(checked=False):
                 raise RuntimeError("The %s is not ready" % getattr(self.cap, "label", "LoRa cap"))
@@ -437,6 +456,8 @@ class Wardrive:
             self._usb_connection_errors = {}
         self._started, self._stopped = None, None
         self.waiting, self._waited_at = True, None
+        if self.log_without_fix != "off":
+            self.waiting, self._started = False, time.monotonic()
         self._sync_usb_connections(chosen)
         if not self.lora_only:
             self._scan_recovery = selected_scan.RecoveryGroup(factory=managed_scan.Recovery,selected=[a["interface"] for a in chosen if a.get("external")])
@@ -759,6 +780,10 @@ class Wardrive:
                 if ticks % 15 == 0:
                     with self._saving:
                         self._tidy()
+                if self._local_log is not None and time.monotonic() - self._local_checkpoint >= unlocated.CHECKPOINT_SECONDS:
+                    with self._saving:
+                        self._write_summary(final=False)
+                        self._local_checkpoint = time.monotonic()
                 if self.low_battery:
                     self._keep_saving()
             except Exception:
@@ -773,6 +798,11 @@ class Wardrive:
                     self.writer.sync(force=force)
             except OSError as exc:
                 self._refused(exc)
+            if self._local_writer is not None:
+                try:
+                    self._local_writer.sync(force=force)
+                except OSError as exc:
+                    self._local_refused(exc)
             for side, name in ((self.aircraft, "aircraft"), (self.mesh, "mesh")):
                 error = getattr(side, "write_error", None)
                 if error is not None:
@@ -834,7 +864,8 @@ class Wardrive:
                         self.error = journal_fault
                 elif previous and self.error == previous:
                     self.error = ""
-        return (self.log_path is not None or journal_saved) and journal_fault is None and not self.error
+        return (self.log_path is not None or self._local_log is not None or journal_saved) and \
+            journal_fault is None and not self.error and not self._local_write_failed
 
     def _keep_saving(self):
         if time.monotonic() - self._saved_at >= max(LOW_BATTERY_SECONDS, LOW_BATTERY_SHARE * self._save_took):
@@ -1140,6 +1171,9 @@ class Wardrive:
                     if self.writer is not None:
                         _stop_source("Closing a wardrive recording", self.writer.close)
                         self.writer = None
+                    if self._local_writer is not None:
+                        _stop_source("Closing a local recording", self._local_writer.close)
+                        self._local_writer = None
                     self._stopped = time.monotonic()
                     self.state = "stopped"
             self._release_radios()
@@ -1164,6 +1198,12 @@ class Wardrive:
                         self._finish(writer)
             except OSError as exc:
                 self._refused(exc)
+            if self._local_writer is not None:
+                try:
+                    self._local_writer.close() if save else self._local_writer._let_go()
+                except OSError as exc:
+                    self._local_refused(exc)
+                self._local_writer = None
             self._stopped = time.monotonic()
             self.state = "stopped"
         if save:
@@ -1196,7 +1236,7 @@ class Wardrive:
             found["monitor"] = monitor
         self._performance_report = found
         try:
-            for log in self.log_paths:
+            for log in self.log_paths or ([self._local_log] if self._local_log is not None else []):
                 performance.write(performance.path_for(log), found)
         except (OSError, ValueError):
             faults.note("Saving drive performance")
@@ -1215,6 +1255,7 @@ class Wardrive:
         if self._aside is not None:
             doomed.append(self._aside)
         doomed += list(self._summaries)
+        doomed += self.local_paths
         for side in (self.aircraft, self.mesh):
             if side is not None and hasattr(side, "discard"):
                 try:
@@ -1248,6 +1289,7 @@ class Wardrive:
         except OSError:
             left = True
         self.log_paths, self.rows, self.discarded = [], 0, True
+        self.local_paths, self.local_rows, self._local_log = [], 0, None
         self.error = self.write_fault = self._journal_error = ""
         self.failed = "Some files of this wardrive could not be removed" if left else ""
 
@@ -1276,13 +1318,15 @@ class Wardrive:
                     self.writer.close()
                     self.writer = None
                 if self.writer is None:
-                    path = wigle.new_log_path(self.logs, epoch, self._taken)
+                    path = self._local_log if not self.log_paths and self._local_log is not None else \
+                        wigle.new_log_path(self.logs, epoch, self._taken)
                     destination = wigle.journal_path(path) if self.extremes else path
                     self.writer = wigle.WigleWriter(destination, hardware.os_release(),
                                                     display_profile=self.display_profile)
                     if self.extremes:
                         self._taken.add(path.name)
-                    self._made.append(path)
+                    if path not in self._made:
+                        self._made.append(path)
                     self.log_paths.append(path)
                     try:
                         _settle(self.logs)
@@ -1299,6 +1343,60 @@ class Wardrive:
             except OSError as exc:
                 self._refused(exc)
                 return False
+
+    def _local_seen(self, device, rssi, epoch, fix):
+        """Optional local persistence; never change the tracker state used to earn WiGLE rows."""
+        if self.log_without_fix == "off" or device.ignored or self.state != "running":
+            return
+        if fix is None:
+            point = (rssi, None, None, epoch, None, None)
+            if device.unlocated_best is None or rssi > device.unlocated_best[0]:
+                device.unlocated_best = point
+            if device.unlocated_worst is None or rssi < device.unlocated_worst[0]:
+                device.unlocated_worst = point
+        if self._local_log is None:
+            self._local_log = self.log_path or wigle.new_log_path(self.logs, epoch, self._taken)
+            self._taken.add(self._local_log.name)
+            if self._local_log not in self._made:
+                self._made.append(self._local_log)
+            # Checkpoints take _saving before _lock. Do not block a scan in the opposite lock order.
+            if self._saving.acquire(blocking=False):
+                try:
+                    self._write_summary(final=False)
+                    self._local_checkpoint = time.monotonic()
+                finally:
+                    self._saving.release()
+        if fix is not None or self.log_without_fix != "rows":
+            return
+        if device.local_at is not None and epoch - device.local_at < self.tracker.relog_seconds and \
+                rssi - device.local_best < self.tracker.rssi_step and device.local_worst - rssi < self.tracker.rssi_step:
+            return
+        try:
+            if self._local_writer is not None and self._local_writer.size >= ROTATE_BYTES:
+                self._local_writer.close()
+                self._local_writer = None
+            if self._local_writer is None:
+                path = unlocated.row_path(self._local_log, len(self.local_paths))
+                self._local_writer = unlocated.Writer(path)
+                self.local_paths.append(path)
+                _settle(self.logs)
+            self._local_writer.write_row(unlocated.Writer.row(device, rssi, epoch))
+            self.local_rows += 1
+            device.local_at = epoch
+            device.local_best = rssi if device.local_best is None else max(device.local_best, rssi)
+            device.local_worst = rssi if device.local_worst is None else min(device.local_worst, rssi)
+        except OSError as exc:
+            self._local_refused(exc)
+
+    def _local_refused(self, exc):
+        self._local_write_failed = True
+        if self._local_writer is not None:
+            try:
+                self.local_rows = max(0, self.local_rows - self._local_writer.abandon(exc))
+            except OSError:
+                pass
+            self._local_writer = None
+        self._write_failed(exc, "local recording")
 
     def _end_if_full(self):
         """A part that has reached the rotation size ends. Call this with the lock held."""
@@ -1344,6 +1442,7 @@ class Wardrive:
         fix = self.gps.snapshot()
         now = gps_epoch(fix, self.clock())
         usable = fix if wigle.usable(fix, now, self.cfg.get("gps_max_hdop") or None) else None
+        self._gps_usable = usable is not None
         self._scout_positions.observe(usable, looked, now)
         self.performance.gps(usable is not None)
         fixes = self._fixes
@@ -1370,7 +1469,8 @@ class Wardrive:
     def _before_fix(self, record, arrived):
         """Whether this was heard while the drive still had no usable fix, as a node reporting late may say."""
         lag, waited = record.get("lag"), self._waited_at
-        return self.waiting or (lag is not None and waited is not None and arrived - lag < waited)
+        return self.log_without_fix == "off" and (self.waiting or (
+            lag is not None and waited is not None and arrived - lag < waited))
 
     def _counting(self):
         """Whether what is heard counts: not before the drive's first usable fix."""
@@ -1459,6 +1559,7 @@ class Wardrive:
                 WIFI, net["bssid"], net["rssi"], now, fix, name=net["ssid"], security=net["security"],
                 capabilities=net["capabilities"], channel=net["channel"], frequency=net["frequency"],
                 band=net["band"], ignored=ignored, previous_name=previous)
+            self._local_seen(device, net["rssi"], now, fix)
             if reason:
                 self._log(WIFI, _record(device), net["rssi"], fix, now)
             elif fix is None:
@@ -1563,6 +1664,7 @@ class Wardrive:
                 kind, mac, item["rssi"], now, fix, name=name, extra=min(manufacturer) if manufacturer else None,
                 capabilities="Misc [BT]" if kind == BT else "Misc [LE]",
                 ignored=mac in self.ignore_macs or (name and name in self.ignore_names))
+            self._local_seen(device, item["rssi"], now, fix)
             if reason:
                 self._log(kind, _record(device), item["rssi"], fix, now)
 
@@ -1575,6 +1677,9 @@ class Wardrive:
         summary.update(state=self.state, rows=self.rows + self._finishing + kept, files=len(paths),
                        log=str(paths[0]) if paths else "", skipped_no_fix=self.skipped_no_fix,
                        elapsed=self.elapsed(), waiting_for_fix=self.waiting,
+                       local_log=str(unlocated.summary_path(self._local_log)) if self._local_log and self._local_saved
+                       else str(self.local_paths[0]) if self.local_paths else "",
+                       local_rows=self.local_rows, log_without_fix=self.log_without_fix,
                        aircraft=self.aircraft.count if self.aircraft is not None else None,
                        adsb=self.aircraft.status() if self.aircraft is not None else None,
                        aircraft_log=str(self.aircraft_path) if self.aircraft_path else "",
@@ -1590,6 +1695,7 @@ class Wardrive:
                        active_nodes=self.active_nodes(),
                        adapters=self.radio_status(), ble_error=self.ble_error, ble_nodes=self._nodes_hear_ble(),
                        error=self.error, failed=self.failed, write_fault=self.write_fault, gps=fix,
+                       gps_usable=self._gps_usable,
                        gps_weak=bool(fix.get("valid") and limit and isinstance(hdop, (int, float)) and hdop > limit))
         if self.lora_only:
             summary["lora_only"] = True
@@ -1636,7 +1742,7 @@ class Wardrive:
 
     def _set_aside(self, devices):
         """Summary lines of devices dropped from memory wait in a file until the wardrive ends."""
-        devices, log = [d for d in devices if not d.ignored], self.log_path
+        devices, log = [d for d in devices if not d.ignored], self._local_log or self.log_path
         if not devices or log is None and self._aside is None:
             return
         if self._aside is None:
@@ -1653,7 +1759,7 @@ class Wardrive:
     def _write_summary(self, final=True):
         """A spreadsheet next to the log: one line per device with its strongest and weakest sighting. Before the
         stop it is a copy of what is known so far, and the lines set aside for the stop are kept."""
-        log = self.log_path
+        log = self._local_log or self.log_path
         if log is None:
             self._old_summaries(None)
             return True
@@ -1675,6 +1781,8 @@ class Wardrive:
             os.replace(tmp, path)
             _settle(path.parent)
             saved = True
+            if self._local_log is not None:
+                self._local_saved = True
             if not final:
                 self._summaries.add(path)
         except (OSError, ValueError) as exc:
@@ -1722,4 +1830,5 @@ def _mend(path):
 def _extreme(point):
     if not point:
         return ["", "", "", ""]
-    return [int(round(point[0])), "%.7f" % point[1], "%.7f" % point[2], _utc(point[3])]
+    return [int(round(point[0])), "%.7f" % point[1] if point[1] is not None else "",
+            "%.7f" % point[2] if point[2] is not None else "", _utc(point[3])]

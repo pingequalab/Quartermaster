@@ -36,6 +36,7 @@ A few words used everywhere in this guide:
 - [Getting the most networks](more-networks.md): what helps, what does not, and how to compare two drives.
 - [Drive performance and diagnostics](performance.md): monitor Off/On controls, measurements and support export.
 - [Recording durability and recovery](recording-recovery.md): recording protections for interrupted saves and large log details.
+- [Local recordings without GPS](local-recordings.md): opt-in summaries and observation rows, missing-position handling and local file controls.
 - [Deep scan and the radio helper](deep-scan.md)
 - [Drive Alerts and Recon](alerts.md): warnings about cameras, trackers and more.
 - [Detection sources and confidence](detection-review.md): reviewed signatures, attribution and the limits of vendor evidence.
@@ -49,6 +50,7 @@ A few words used everywhere in this guide:
 - [Stats](stats.md): your own numbers and ranks on WiGLE, WDGWars and Wardrift.
 - [Files and logs](files.md): where everything is kept.
 - [Troubleshooting](troubleshooting.md): every Hardware screen message, and common problems.
+- [CardputerZero framebuffer startup on Kali](framebuffer-startup.md): the display buffer correction, diagnostic command and validation limits.
 - [Build a DIY Quartermaster](../diy.md): a Raspberry Pi with a Waveshare joystick screen, the same parts as Raspyjack.
 - [License and credits](license.md)
 

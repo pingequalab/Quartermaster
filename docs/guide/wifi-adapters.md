@@ -192,6 +192,54 @@ If one stays a disc, the Hardware screen says "Wi-Fi adapter in setup mode. It s
 sudo usb_modeswitch -v 0bda -p a192 -K
 ```
 
+## Wi-Fi availability
+
+### An adapter is present but never finds networks
+
+Check **Hardware** for a radio block or scan-request error before assuming there are no networks nearby.
+Quartermaster reads each Wi-Fi PHY's Linux rfkill state separately. A **hardware block** points to a physical
+radio switch or platform control. A **software block** means Wi-Fi was disabled in the operating system.
+If NetworkManager has Wi-Fi disabled, Quartermaster names that policy specifically. It does not enable radios,
+change saved connections, or change Monitor mode automatically.
+
+With the recording saved and closed, these commands only read the state:
+
+```sh
+rfkill list
+nmcli radio all
+ip link show
+```
+
+An unassociated Wi-Fi interface can show `state DOWN` while its flags contain `UP`; that is normal and does not
+prove scanning is disabled. Quartermaster distinguishes the administrative `UP` flag from link association.
+An administratively down interface is reported when a scan request fails, since normal scan setup can bring
+a newly plugged-in adapter up.
+
+If you intentionally want Wi-Fi enabled and `nmcli radio all` says its Wi-Fi policy is disabled, turn Wi-Fi on
+in the OS settings. The equivalent explicit terminal action is:
+
+```sh
+sudo nmcli radio wifi on
+```
+
+This is a global Wi-Fi policy change, not a per-adapter scan setting. NetworkManager can reapply its saved disabled
+policy after a reboot, so `rfkill unblock wifi` alone may not resolve that case. A hardware block must be cleared
+using the hardware or platform control. Quartermaster rechecks the state and normal scan errors clear after a
+successful scan. A rejected D-Bus or `nmcli` scan request is no longer counted as a successful empty sweep.
+An accepted scan that genuinely hears no access points remains a valid empty result.
+
+For an intermittent MT7921AU initialization failure, read the current boot's kernel messages:
+
+```sh
+journalctl -k -b --no-pager -n 200
+```
+
+Messages such as `mt7921u ... hardware init failed`, Bluetooth command timeouts and a USB-device reset close
+together can identify a driver/USB initialization problem. They do not by themselves prove its cause. Save the
+recording before testing an unplug/replug, and compare the messages with the same adapter and USB port. A warm
+reboot may leave USB accessories powered. Quartermaster does not blacklist `btusb` or remove USB Bluetooth
+support as a workaround; supported USB Bluetooth and the built-in controller remain available.
+
 ## Firmware
 
 Most adapters need a small file called firmware to start. The install brings the firmware packages for MediaTek Wi-Fi 6 chips, Realtek and Atheros (firmware-mediatek, firmware-realtek, firmware-atheros).

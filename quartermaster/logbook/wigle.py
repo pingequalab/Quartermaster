@@ -349,20 +349,24 @@ def cut(path, size):
 
 
 class WigleWriter:
+    @staticmethod
+    def headers(os_version, display_profile):
+        return [pre_header(os_version, display_profile=display_profile), COLUMNS]
+
     def __init__(self, path, os_version="", sync_every=SYNC_SECONDS, *, display_profile="cardputer"):
         self.path = Path(path)
         self.size = self.path.stat().st_size if self.path.exists() else 0
-        header = pre_header(os_version, display_profile=display_profile) if not self.size else None
+        headers = self.headers(os_version, display_profile) if not self.size else None
         fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         self.file = os.fdopen(fd, "a", encoding="utf-8", newline="")
         self.rows = 0
         self.sync_every = sync_every
         self._synced, self._waiting = time.monotonic(), False
         self._emitted, self._safe, self._dropped = 0, (self.size, 0), False
-        if header is not None:
+        if headers is not None:
             try:
-                self._emit(header)
-                self._emit(COLUMNS)
+                for header in headers:
+                    self._emit(header)
                 self.sync(force=True)
             except OSError:
                 self._let_go()

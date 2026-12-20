@@ -15,6 +15,7 @@ from quartermaster.aircraft import adsb, hackrf, skyview
 from quartermaster.alerts import drive_watch, tones
 from quartermaster.lora import mesh, radios, session as lora_session, sx1262, topusb
 from quartermaster.logbook.wifi_names import NameHistory
+from quartermaster.logbook import unlocated
 from quartermaster.modes import engine
 from quartermaster.modes.engine import DEFAULT_ROOT, Wardrive
 from quartermaster.modes.foxhunt import FoxHunt
@@ -484,6 +485,10 @@ class App:
     def active_log(self):
         return self.drive.active_log() if self.drive is not None else None
 
+    def is_active_log(self, path):
+        owns = getattr(self.drive, "owns_log", None)
+        return bool(owns(path)) if owns is not None else path == self.active_log()
+
     def home_wifi(self):
         """Home Wi-Fi, made the first time it is asked for: nothing about it runs before."""
         if self._home_wifi is None:
@@ -509,7 +514,7 @@ class App:
         if refresh or self._files_at is None or now - self._files_at > 3:
             active, files = self.active_log(), []
             try:
-                paths = uploads.log_paths(self.logs_dir)[::-1]
+                paths = sorted(uploads.log_paths(self.logs_dir) + unlocated.local_logs(self.logs_dir), reverse=True)
             except OSError:
                 paths = []
             for path in paths:
@@ -517,9 +522,9 @@ class App:
                     size = path.stat().st_size
                 except OSError:
                     continue
-                files.append({"path": path, "name": path.name, "size": size, "active": path == active,
+                files.append({"path": path, "name": path.name, "size": size, "active": path == active or self.is_active_log(path),
                               "epoch": screens.log_epoch(path.name), "aircraft": adsb.is_aircraft(path),
-                              "mesh": mesh.is_mesh(path)})
+                              "mesh": mesh.is_mesh(path), "local": unlocated.is_local(path)})
             self._files, self._files_at = files, now
         return self._files
 
@@ -1613,25 +1618,34 @@ class App:
     def delete_log(self, entry):
         from quartermaster.system import performance
         path = entry["path"]
+        if self.is_active_log(path):
+            return self.toast(ui_message("Stop the wardrive before deleting its log"), AMBER)
         try:
             path.unlink()
         except OSError:
             return self.toast(ui_message("The log could not be deleted"), RED)
         summary = adsb.summary_path(path) if entry.get("aircraft") else mesh.summary_path(path) if entry.get("mesh") \
-            else path.with_name(path.name.replace(".wigle.csv", ".summary.csv"))
+            else unlocated.summary_path(path)
         try:
             summary.unlink()
         except OSError:
             pass
+        local_left = False
         if not (entry.get("aircraft") or entry.get("mesh")):
+            for local in unlocated.companions(path):
+                try:
+                    local.unlink(missing_ok=True)
+                except OSError:
+                    local_left = True
             try:
-                performance.path_for(path).unlink(missing_ok=True)
+                performance.path_for(unlocated.base(path)).unlink(missing_ok=True)
             except OSError:
                 pass
         self.uploader.ledger.forget(path.name)
         self.stale()
         self.pop()
-        self.toast(ui_message("Log deleted"))
+        self.toast(ui_message("Some local recording files could not be deleted") if local_left else
+                   ui_message("Log deleted"), RED if local_left else GREEN)
 
     def compose(self):
         top = self.stack[-1]

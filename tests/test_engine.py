@@ -1145,6 +1145,9 @@ def test_a_folder_that_cannot_be_put_on_disk_does_not_stop_the_log(tmp_path, mon
                              clock=lambda: NOW)
             drive.start()
             drive.stop()
+            # stop() leaves the optional name-cache save in the background.
+            # Settle that worker before measuring log descriptor cleanup.
+            assert drive.wifi_names.close(timeout=2.0)
         assert drive.error == "" and len(whole(drive.log_path)) == 3
         if root == "open":
             assert "log folder" in drive.failed and drive.write_fault == "failed"
@@ -1242,6 +1245,9 @@ def test_a_long_noisy_drive_keeps_only_the_closest_and_furthest_row_of_each_devi
     journal = wigle.journal_path(drive.log_path)
     assert journal.exists() and not drive.log_path.exists() and drive.status()["rows"] > 0
     assert len(drive.tracker.devices) < 45 == drive.status()["wifi"] + drive.status()["ble"]
+    # This simulation advances event time, not the writer's monotonic sync clock.
+    # Flush explicitly before inspecting disk instead of relying on Python's buffer size.
+    drive.writer.sync(force=True)
     assert len(rows_of(journal)) > 2 * len(seen)
     drive.stop()
     rows = whole(drive.log_path)

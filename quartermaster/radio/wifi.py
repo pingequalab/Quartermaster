@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 
-from quartermaster.system import faults
+from quartermaster.system import faults, wifi_health
 from quartermaster.radio import nm_scan
 
 
@@ -406,7 +406,7 @@ class AdapterScanner:
     stamps each network with the moment its last frame was heard, so a network whose stamp has not changed since it
     was handed on is not handed on again."""
 
-    def __init__(self, adapter, runner=subprocess.run, clock=time.monotonic, requester=None):
+    def __init__(self, adapter, runner=subprocess.run, clock=time.monotonic, requester=None, health_reader=None):
         self.adapter = adapter
         self.interface = adapter["interface"]
         self.runner = runner
@@ -436,6 +436,23 @@ class AdapterScanner:
         self.scan_policy_failed = False
         self.active_policy = "auto"
         self.active_bands = list(adapter.get("bands", []))
+        self.health_reader = health_reader or wifi_health.read
+        self._health_at = None
+        self.radio_health = {"rfkill": "", "admin_up": None}
+
+    def _health_error(self, *, failed=False, force=False):
+        now = self.clock()
+        if force or self._health_at is None or now - self._health_at >= 1.0:
+            self._health_at = now
+            try:
+                self.radio_health = self.health_reader(self.interface, self.adapter.get("phy", ""))
+            except (OSError, ValueError):
+                self.radio_health = {"rfkill": "", "admin_up": None}
+        disabled = False
+        if self.radio_health.get("rfkill") == "soft" or failed:
+            query = getattr(self.requester, "wireless_disabled", None)
+            disabled = query() is True if query is not None else False
+        return wifi_health.words(self.radio_health, nm_disabled=disabled, failed=failed)
 
     def _wake_events(self):
         wake = getattr(self.events, "wake", None)
@@ -477,6 +494,10 @@ class AdapterScanner:
         plan = source.get("scan_plan")
         self._scan_adapter = source
         try:
+            health_error = self._health_error()
+            if health_error:
+                self.last_error = health_error
+                raise ScanUnavailable(health_error)
             if plan is not None and not any(held is plan for held in self._plans):
                 self._plans.append(plan)
             self._scan_adapter = plan.prepare(source, self.halt) if plan is not None else source
@@ -530,6 +551,12 @@ class AdapterScanner:
             else:
                 error = result.stderr or ""
                 self._direct_error = (error.strip() or "direct scan failed").splitlines()[-1][:80]
+                health_error = self._health_error(failed=True, force=True)
+                # An unprivileged iw trigger may fail before NetworkManager has
+                # brought this interface up. Preserve that normal fallback;
+                # confirmed rfkill/global-policy blocks still stop immediately.
+                if health_error and health_error != wifi_health.DOWN:
+                    raise ScanUnavailable(health_error)
                 # Keep the display concise without losing an earlier diagnostic
                 # that decides whether future sweeps may use a direct trigger.
                 if "not permitted" in error.lower() or "(-1)" in error:
@@ -542,6 +569,17 @@ class AdapterScanner:
                 raise ScanUnavailable(detail or "Selected-band scans need the radio helper. Update Quartermaster.")
             text = self._managed_sweep(started)
             self.method = "nm+iw"
+        health_error = self._health_error()
+        if health_error:
+            self.last_error = health_error
+            # A block applied as the sweep ends must not discard observations
+            # already collected. Use the same stop-aware partial-batch delivery
+            # as a long sweep, while leaving the failed sweep out of the count.
+            if self.handover is not None and not self.halt.is_set():
+                found = self._networks(text, self.clock(), started)
+                if found and not self.halt.is_set():
+                    self.handover(found)
+            raise ScanUnavailable(health_error)
         read = self.clock()
         self.sweeps += 1
         self.last_sweep_seconds = read - started
@@ -664,8 +702,17 @@ class AdapterScanner:
 
     def _ask(self):
         """Ask NetworkManager for a sweep. The request returns at once."""
-        if not self.requester.request() and shutil.which("nmcli"):
-            self._run(["nmcli", "device", "wifi", "rescan", "ifname", self.interface], timeout=10)
+        accepted = self.requester.request()
+        error = getattr(self.requester, "last_error", "")
+        if error:
+            raise ScanUnavailable(self._health_error(failed=True, force=True) or error)
+        if not accepted:
+            if not shutil.which("nmcli"):
+                raise ScanUnavailable("NetworkManager scan request unavailable")
+            result = self._run(["nmcli", "device", "wifi", "rescan", "ifname", self.interface], timeout=10)
+            if result.returncode:
+                detail = "NetworkManager rejected Wi-Fi scan (exit %d)" % result.returncode
+                raise ScanUnavailable(self._health_error(failed=True, force=True) or detail)
 
     def _dump(self):
         result = self._run(["iw", "dev", self.interface, "scan", "dump"], text=False)
@@ -951,6 +998,7 @@ class WifiFleet:
     def status(self):
         return [{"interface": s.interface, "method": s.method, "sweeps": s.sweeps,
                  "sweep_seconds": s.last_sweep_seconds, "error": s.last_error,
+                 "radio_health": dict(getattr(s, "radio_health", {})),
                  "label": s.adapter.get("label", ""), "bands": s.adapter.get("bands", []),
                  "active_policy": getattr(s, "active_policy", "auto"),
                  "active_bands": getattr(s, "active_bands", s.adapter.get("bands", [])),

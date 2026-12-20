@@ -68,6 +68,7 @@ Nodes are not in Settings. Since version 1.4.10 they have their own menu: press 
 | Setting | Choices | What it does |
 | --- | --- | --- |
 | Rows per device | **Closest + furthest**, Full track | Closest + furthest keeps two rows per device: its strongest and its weakest sighting. Full track adds rows as you move. |
+| Record without GPS | **Off**, Summary only, Summary + local rows | Optional local observations before or between usable GPS fixes. They never enter upload files. See [Local recordings](local-recordings.md). |
 | Log when signal changes | 2 dB, **4 dB**, 6 dB, 10 dB | Full track only. A sighting this much stronger or weaker adds a row. |
 | Log again after moving | 10 m, **25 m**, 50 m, 100 m | Full track only. Extra rows as you move help WiGLE place the device. |
 | Shortest time between rows | 5 s, 10 s, **30 s**, 60 s | Full track only. Per device. Lower means bigger logs. |
@@ -78,7 +79,7 @@ Nodes are not in Settings. Since version 1.4.10 they have their own menu: press 
 
 | Setting | Choices | What it does |
 | --- | --- | --- |
-| GPS source | **Auto**, gpsd, USB (ttyUSB0), USB (ttyACM0), Cap / Grove, Off | Auto finds a USB, Cap LoRa or Grove GPS by itself. Off means nothing can be logged. |
+| GPS source | **Auto**, gpsd, USB (ttyUSB0), USB (ttyACM0), Cap / Grove, Off | Auto finds a USB, Cap LoRa or Grove GPS by itself. Off prevents positioned WiGLE rows. Optional local recording still works. |
 | Top board | **Standard**, BabelFin, CardConverter V2, PALPack | Experimental board support from 1.5.4. Applies next launch. Flipper adapters reserve the UART for the chosen module. PALPack uses a USB scanner and GPIO GPS, with manual power. Top USB and LoRa-cap probes pause in these profiles. Shut down before changing hardware. See [BabelFin](babelfin.md#settings-in-154) and [PALPack](palpack.md). |
 | Top board status | Status and power controls | Draft build only. Active and pending board, GPIO/USB route and manual top-port power. Power starts off each launch; verify module wiring before enabling it. |
 | Adapter module | **None**, C5 Node | Experimental board support from 1.5.4. Applies next launch. C5 Node uses the hardware UART at 921600 baud with Quartermaster Node firmware, after deliberate power-on. Marauder is not supported. The separate Stamp C5 setting keeps its 115200 baud behavior in Standard mode. |

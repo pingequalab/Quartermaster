@@ -25,7 +25,7 @@ import zlib
 
 from quartermaster import __version__
 from quartermaster.aircraft import adsb
-from quartermaster.logbook import wigle
+from quartermaster.logbook import unlocated, wigle
 from quartermaster.lora import mesh
 from quartermaster.online import accounts as keys
 from quartermaster.system import faults
@@ -114,6 +114,8 @@ def _request(method, url, headers, parts=(), timeout=60, agent=USER_AGENT):
 
 def sites(name):
     """The sites a file is for: aircraft and mesh files are not for WiGLE."""
+    if unlocated.is_local(name) or re.search(r"\.(?:summary|nofix(?:-[0-9]+)?)\.csv\Z", str(name)):
+        return ()
     return AIRCRAFT_SERVICES if adsb.is_aircraft(name) or mesh.is_mesh(name) else SERVICES
 
 

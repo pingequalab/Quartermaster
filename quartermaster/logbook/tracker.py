@@ -88,7 +88,8 @@ class Ends:
 class Device:
     __slots__ = ("kind", "mac", "name", "previous_name", "security", "capabilities", "channel", "frequency", "band", "first_seen",
                  "last_seen", "sightings", "rssi", "best", "worst", "logged_best", "logged_worst", "logged_at",
-                 "logged_pos", "rows", "extra", "ignored", "order", "ends", "part", "sent", "fresh")
+                 "logged_pos", "rows", "extra", "ignored", "order", "ends", "part", "sent", "fresh",
+                 "unlocated_best", "unlocated_worst", "local_at", "local_best", "local_worst")
 
     def __init__(self, kind, mac, now, order=0):
         self.kind, self.mac, self.order = kind, mac, order
@@ -108,6 +109,8 @@ class Device:
         self.ends = self.part = None       # with extremes: Ends of every sighting, and of those in the open log
         self.sent = ()                     # the points of ends that are logged
         self.fresh = False                 # ends has changed since its chosen points were last all handed out
+        self.unlocated_best = self.unlocated_worst = None
+        self.local_at = self.local_best = self.local_worst = None
 
 
 class Tracker:

@@ -14,6 +14,10 @@ In a terminal on the Cardputer, or over SSH, this command lists the adapters and
 
 ## Hardware screen messages
 
+For a Kali CardputerZero launch that stays at the launcher spinner, see [framebuffer startup diagnostics](framebuffer-startup.md). The reported `FBIOGET_FSCREENINFO` buffer error is a display initialization issue; changing GPS or scan settings does not repair it.
+
+For a listed Wi-Fi adapter that never receives networks, check for a hardware or software radio block in the [Wi-Fi adapter guide](wifi-adapters.md#an-adapter-is-present-but-never-finds-networks). A disconnected radio is not necessarily disabled, and an empty successful scan alone does not prove a fault.
+
 ### Wi-Fi adapters that do not start
 
 An adapter that is plugged in but has not started after 10 seconds gets a line with its name and one of these:

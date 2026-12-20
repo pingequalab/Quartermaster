@@ -155,6 +155,8 @@ New to Quartermaster? The [user guide](docs/guide/README.md) explains everything
 - [PALPack USB scanner and GPIO GPS](docs/guide/palpack.md): opt-in CardputerZero development profile.
 - [Drive Alerts and Recon](docs/guide/alerts.md) · [Nodes](docs/guide/nodes.md) · [Biscuit node](docs/guide/biscuit.md) · [JCMK node](docs/guide/jcmk.md) · [Aircraft and LoRa mesh](docs/guide/aircraft-and-lora.md) · [LoRa messaging and SDR checks in 1.5.3](docs/guide/radio-1.5.3.md) · [Uploads](docs/guide/uploads.md) · [Stats](docs/guide/stats.md)
 - [Detection sources and confidence](docs/guide/detection-review.md): reviewed signatures, attribution and the limits of vendor evidence.
+- [CardputerZero framebuffer startup on Kali](docs/guide/framebuffer-startup.md): the display buffer correction and startup diagnostics.
+- [Local recordings without GPS](docs/guide/local-recordings.md): optional summaries and observation rows that stay separate from uploads.
 - [Files and logs](docs/guide/files.md) · [Troubleshooting](docs/guide/troubleshooting.md) · [License and credits](docs/guide/license.md)
 - [WiGLE stuck on Waiting with a clock error](docs/guide/uploads.md#wigle-clock-error) · [Built-in Bluetooth on Gh0st OS](docs/guide/troubleshooting.md#built-in-bluetooth-on-gh0st-os)
 
@@ -991,7 +993,8 @@ Your nodes, flashing a node and the two node modes are not in Settings. They are
 | | Monitor adapter | Auto, or one USB adapter | Auto |
 | | Direct scans | Off, On | Off |
 | | Radio tuning | Off, During a wardrive | Off |
-| Logging | Rows per device | Closest + furthest, Full track | Closest + furthest |
+| Logging | Record without GPS | Off, Summary only, Summary + local rows | Off |
+| | Rows per device | Closest + furthest, Full track | Closest + furthest |
 | | Log when signal changes (Full track) | 2, 4, 6, 10 dB | 4 dB |
 | | Log again after moving (Full track) | 10, 25, 50, 100 m | 25 m |
 | | Shortest time between rows (Full track) | 5, 10, 30, 60 s | 30 s |

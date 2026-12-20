@@ -1,6 +1,7 @@
 """Request acceptance is separate from physical scan completion; no real bus is used."""
 
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -148,8 +149,7 @@ def test_binding_that_raises_explicit_dbus_rejection_uses_same_recovery(error):
 
 
 @pytest.mark.parametrize("response", [TimeoutError("reply lost"), OSError("connection broke"),
-                                      Reply(error=nm_scan.BUS + ".Error.NoReply"),
-                                      Reply(error=nm_scan.NM + ".Device.NotAllowed")])
+                                      Reply(error=nm_scan.BUS + ".Error.NoReply")])
 def test_uncertain_reply_and_known_rejection_do_not_issue_immediate_cli_duplicate(response):
     bus, commands = Bus(), []
     bus.scan_reply = response
@@ -168,7 +168,7 @@ def test_setup_failure_preserves_existing_nmcli_request_and_timeout(monkeypatch)
         raise OSError("no bus")
     held = wifi.AdapterScanner({"interface": "wlan1"},
                                requester=nm_scan.Requester("wlan1", bus_factory=unavailable),
-                               runner=lambda args, **kwargs: commands.append((args, kwargs)))
+                               runner=lambda args, **kwargs: commands.append((args, kwargs)) or SimpleNamespace(returncode=0))
     monkeypatch.setattr(wifi.shutil, "which", lambda name: "/usr/bin/" + name)
     held._ask()
     assert commands[0][0] == ["nmcli", "device", "wifi", "rescan", "ifname", "wlan1"]

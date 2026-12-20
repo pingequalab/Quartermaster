@@ -16,10 +16,12 @@ BUS = "org.freedesktop.DBus"
 BUS_PATH = "/org/freedesktop/DBus"
 TIMEOUT = 2.0
 RETRY = 30.0
+HEALTH_RETRY = 5.0
 OWNER = re.compile(r":[0-9]+\.[0-9]+\Z")
 DEVICE = re.compile(r"/org/freedesktop/NetworkManager/Devices/[0-9]+\Z")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}\Z")
 UNSUPPORTED = {BUS + ".Error.UnknownMethod", BUS + ".Error.UnknownInterface"}
+UNCERTAIN = {BUS + ".Error.NoReply", BUS + ".Error.Timeout", BUS + ".Error.Disconnected"}
 STALE = {BUS + ".Error.ServiceUnknown", BUS + ".Error.NameHasNoOwner", BUS + ".Error.UnknownObject"}
 
 
@@ -55,6 +57,8 @@ class Requester:
         self.bus = self.owner = self.path = None
         self.retry_at = 0.0
         self.closed = False
+        self.last_error = ""
+        self._health_at, self._wireless_disabled = None, None
 
     def _call(self, call):
         # dbus-python's low-level binding accepts this timeout positionally.
@@ -86,9 +90,14 @@ class Requester:
             return False
         if error in STALE:
             self.owner = self.path = None
+        if error not in UNCERTAIN:
+            suffix = str(error or "Rejected").rsplit(".", 1)[-1]
+            suffix = suffix if re.fullmatch(r"[A-Za-z0-9_]{1,40}", suffix) else "Rejected"
+            self.last_error = "NetworkManager rejected Wi-Fi scan: " + suffix
         return True
 
     def request(self):
+        self.last_error = ""
         if self.closed or not NAME.fullmatch(self.interface) or self.clock() < self.retry_at:
             return False
         # Everything in this block is read-only. Failure here can safely use the
@@ -119,12 +128,33 @@ class Requester:
             # Some dbus-python versions raise D-Bus errors instead of returning
             # their ERROR message. Only explicit rejection permits a fallback.
             name = getattr(exc, "get_dbus_name", lambda: None)()
-            if name in UNSUPPORTED or name in STALE:
+            if name and name not in UNCERTAIN:
                 return self._rejected(name)
             # Sending may have succeeded even though its reply was lost. Close
             # this connection and resolve fresh names on the next scheduled ask.
             self._disconnect()
             return True
+
+    def wireless_disabled(self):
+        """Read global NM policy only on an error path, at most once per five seconds."""
+        now = self.clock()
+        if self.closed or (self._health_at is not None and now - self._health_at < HEALTH_RETRY):
+            return self._wireless_disabled
+        self._health_at, self._wireless_disabled = now, None
+        try:
+            if self.bus is not None and not self.bus.get_is_connected():
+                self._disconnect()
+            if self.bus is None:
+                self.bus = self.bus_factory()
+            owner = self.owner or self._value(BUS, BUS_PATH, BUS, "GetNameOwner", "s", NM)
+            if not isinstance(owner, str) or not OWNER.fullmatch(owner):
+                return None
+            enabled = self._value(owner, ROOT, BUS + ".Properties", "Get", "ss", NM, "WirelessEnabled")
+            if isinstance(enabled, (bool, int)) and enabled in (0, 1):
+                self._wireless_disabled = not bool(enabled)
+        except Exception:
+            pass
+        return self._wireless_disabled
 
     def close(self):
         self.closed = True
