@@ -2,11 +2,14 @@
 
 import copy
 import json
-import multiprocessing
 import os
+from pathlib import Path
 import signal
 import socket
+import subprocess
+import sys
 import threading
+import time
 
 import pytest
 
@@ -490,55 +493,75 @@ def test_systemexit_during_scan_still_drains_and_restores_in_server_finally():
     assert order[-3:] == ["exclusive_release", "managed:True", "helper-close"]
 
 
-@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="Linux worker SIGTERM")
-def test_actual_worker_sigterm_drains_inflight_fake_helper_and_restores(monkeypatch):
-    context = multiprocessing.get_context("fork")
-    entered, trace = context.Event(), context.Queue()
-    lease, system, journal, helper, _ = setup()
-
-    class Trace:
-        def append(self, value):
-            trace.put(value)
-    system.order = helper.order = Trace()
-    request = helper.request
-
-    def block_scan(command, **args):
-        if command == "exclusive_scan":
-            assert journal.rows[0]["scan_sent"]
-            entered.set()
-            threading.Event().wait(10)
-        return request(command, **args)
-    helper.request = block_scan
-    journal.close = lambda: None
-    system.close = lambda: None
-    monkeypatch.setattr(ms.ac, "Journal", lambda _: journal)
-    monkeypatch.setattr(ms.ac, "System", lambda: system)
-    monkeypatch.setattr(ms, "Lease", lambda *_: lease)
+@pytest.mark.skipif(os.name != "posix", reason="POSIX worker SIGTERM")
+@pytest.mark.parametrize("background_thread", [False, True])
+def test_actual_worker_sigterm_drains_inflight_fake_helper_and_restores(background_thread):
     parent, child = socket.socketpair()
+    trace, writer = socket.socketpair()
+    reader = trace.makefile("rb")
     parent.settimeout(3)
+    process, background = None, None
+    stop, running, seen = threading.Event(), threading.Event(), []
 
-    def worker():
-        parent.close()
-        ms.worker(child.detach())
-    process = context.Process(target=worker)
-    process.start()
-    child.close()
+    def receive(timeout):
+        trace.settimeout(timeout)
+        line = reader.readline(8192)
+        assert line.endswith(b"\n"), "worker trace ended before cleanup was confirmed"
+        value = json.loads(line)
+        seen.append(value)
+        return value
+
+    def wait_in_parent():
+        running.set()
+        stop.wait()
+
     try:
+        if background_thread:
+            background = threading.Thread(target=wait_in_parent, name="managed-scan-test-parent")
+            background.start()
+            assert running.wait(3) and background.is_alive()
+        fixture = Path(__file__).parent / "fixtures" / "managed_scan_worker.py"
+        process = subprocess.Popen([sys.executable, "-I", "-B", str(fixture),
+                                    str(child.fileno()), str(writer.fileno())],
+                                   pass_fds=(child.fileno(), writer.fileno()), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                   start_new_session=True)
+        child.close()
+        writer.close()
         ms._send(parent, {"cmd": "open", "iface": "wlan1", "phy": "phy1", "ifindex": 7})
         assert ms._receive(parent, ms.MAX_REPLY) == {"state": "ready"}
+        assert [receive(1) for _ in range(2)] == ["managed:False", "exclusive_start"]
         ms._send(parent, {"cmd": "scan", "freqs": [5180]})
-        assert entered.wait(3)
+        assert receive(3) == {"state": "scan-entered", "scan_sent": True}
+        deadline = time.monotonic() + 3
         os.kill(process.pid, signal.SIGTERM)
-        process.join(3)
-        assert not process.is_alive() and process.exitcode == 0
-        seen = [trace.get(timeout=1) for _ in range(5)]
-        assert seen == ["managed:False", "exclusive_start", "exclusive_release", "managed:True", "helper-close"]
+        assert [receive(min(1, max(0, deadline - time.monotonic()))) for _ in range(3)] == [
+            "exclusive_release", "managed:True", "helper-close"]
+        assert receive(min(1, max(0, deadline - time.monotonic()))) == {"managed": True, "journal": []}
+        assert process.wait(timeout=max(0, deadline - time.monotonic())) == 0
+    except BaseException as exc:
+        if process is not None:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=3)
+            exc.add_note("Worker stderr: " + process.stderr.read())
+        exc.add_note("Worker trace: " + repr(seen))
+        raise
     finally:
         parent.close()
-        if process.is_alive():
-            process.kill()
-            process.join(3)
+        child.close()
+        writer.close()
+        reader.close()
         trace.close()
+        if process is not None:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=3)
+            process.stderr.close()
+        stop.set()
+        if background is not None:
+            background.join(3)
+            assert not background.is_alive()
 
 
 class Process:
