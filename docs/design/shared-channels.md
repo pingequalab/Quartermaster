@@ -28,6 +28,7 @@ this policy to Auto.
 | Applying channel shares | Final reductions have been proposed; their receipts are still being checked. |
 | Channels shared | Eligible participants have confirmed the final plan, with no unassigned target channels. |
 | Some radios scan independently | Eligible participants share their work, but other receivers remain independent and can overlap. |
+| Independent radio status unknown | The current independent-radio inventory could not be confirmed. This is not a claim that every radio has a separate channel set. |
 | Restoring radio ownership | Cleanup is pending; ordinary USB requests are not yet permitted on an uncertain lease. |
 | Auto restored | The affected temporary USB ownership has been restored. The saved mode choice is unchanged. |
 
@@ -137,6 +138,9 @@ accepted-record preservation and Stop + save remain independent of the allocatio
 The live Hardware screen can show current assignment bands. Exported diagnostics retain bounded phase,
 generation and participant counts, not interface names, node identities, frequency lists, SSIDs, addresses,
 coordinates or credentials. No scan callback reads historical recordings for this policy.
+
+If the independent-radio inventory is unknown, exported diagnostics retain that uncertainty and omit its
+count. They do not present an internal conservative limit as an observed number of radios.
 
 Automated tests exercise allocation, staged handoffs, missing participants, stale and malformed receipts,
 activity boundaries, exact request pinning, idle behavior, cleanup and display wording. They cannot prove
