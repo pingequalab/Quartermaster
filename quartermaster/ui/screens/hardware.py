@@ -87,14 +87,16 @@ class Hardware(Screen):
             elif live and live.get("error"):
                 from quartermaster.ui.screens.radio_assignments import scan_error_words
                 card.update(bands=(), detail=scan_error_words(live["error"]), detail_color=AMBER, right="")
+            elif wifi_health.words(adapter.get("wifi_health", {})):
+                # Inventory can observe a new block while the worker is still
+                # finishing its previous scan. Old success is not current health.
+                from quartermaster.ui.screens.radio_assignments import scan_error_words
+                card.update(bands=(), detail=scan_error_words(wifi_health.words(adapter["wifi_health"])),
+                            detail_color=AMBER, right="")
             elif live:
                 card["right"] = plural(live.get("sweeps") or 0, "sweep")
                 if live.get("active_policy") in ("auto-highband", "popular-full", "popular-priority", "popular-pending"):
                     card["bands"] = live.get("active_bands", ())
-            elif wifi_health.words(adapter.get("wifi_health", {})):
-                from quartermaster.ui.screens.radio_assignments import scan_error_words
-                card.update(bands=(), detail=scan_error_words(wifi_health.words(adapter["wifi_health"])),
-                            detail_color=AMBER, right="")
             elif not adapter["bands"]:
                 card.update(detail=ui_message("No usable bands reported"), detail_color=AMBER, right="")
             if deep is not None and not card.get("detail"):
@@ -102,7 +104,9 @@ class Hardware(Screen):
             assigned = radio_choices.choice(app.cfg, adapter)
             if assigned != "auto":
                 if assigned == "off":
-                    card.update(bands=(), detail=ui_message("Disabled for wardrive and Recon"), right="")
+                    card["bands"] = ()
+                    if not card.get("detail"):
+                        card.update(detail=ui_message("Disabled for wardrive and Recon"), right="")
                 else:
                     # Requested bands are not evidence of an active scan. Pending,
                     # failed and recovery states retain their own explanations.

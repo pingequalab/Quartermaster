@@ -2345,6 +2345,7 @@
     "USB errors": "USB errors",
     "USB has too little memory for the stick": "USB has too little memory for the stick",
     "USB hub power": "USB hub power",
+    "USB initialization error. Save, replug, and check kernel logs.": "USB initialization error. Save, replug, and check kernel logs.",
     "USB load warning": "USB load warning",
     "USB monitor": "USB monitor",
     "USB monitor debug": "USB monitor debug",

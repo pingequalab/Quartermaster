@@ -2345,6 +2345,7 @@
     "USB errors": "أخطاء USB",
     "USB has too little memory for the stick": "ذاكرة USB غير كافية للمستقبل",
     "USB hub power": "طاقة موزع USB",
+    "USB initialization error. Save, replug, and check kernel logs.": "خطأ في تهيئة USB. احفظ التسجيل، ثم أعد التوصيل وافحص سجلات النواة.",
     "USB load warning": "تحذير حمل USB",
     "USB monitor": "مراقبة USB",
     "USB monitor debug": "تشخيص مراقبة USB",

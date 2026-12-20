@@ -240,6 +240,11 @@ recording before testing an unplug/replug, and compare the messages with the sam
 reboot may leave USB accessories powered. Quartermaster does not blacklist `btusb` or remove USB Bluetooth
 support as a workaround; supported USB Bluetooth and the built-in controller remain available.
 
+Hardware reports these transport failures as a **USB initialization error**, rather than declaring that the
+adapter needs more power. The power-specific startup message is reserved for an explicit undervoltage or
+overcurrent report. A new rfkill block also appears while an earlier scan is finishing, so an old sweep count
+does not hide the blocked state. These checks do not change scan timing, radio ownership or Power guard.
+
 ## Firmware
 
 Most adapters need a small file called firmware to start. The install brings the firmware packages for MediaTek Wi-Fi 6 chips, Realtek and Atheros (firmware-mediatek, firmware-realtek, firmware-atheros).

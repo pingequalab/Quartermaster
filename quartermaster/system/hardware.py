@@ -465,11 +465,14 @@ DISC_PRODUCT = re.compile(r"802\.11|wlan|wi-?fi|wireless|driver|\bdisk\b", re.I)
 
 # Why a Wi-Fi adapter on USB has no network interface.
 SETUP, NO_DRIVER, TOO_NEW, FIRMWARE, POWER, STALLED = "setup", "no driver", "too new", "firmware", "power", "stalled"
+USB_ERROR = "USB error"
 NO_USB_ID, UNKNOWN_DRIVER = "no USB ID", "unknown driver"
 
-# Kernel log lines that mean the adapter or the port did not get enough power.
+# Failure evidence also used by Power guard. These transport errors can have
+# causes other than power; startup diagnostics distinguish explicit alarms.
 POWER_LOG = re.compile(r"failed:-(110|71|108)\b|failed with -110|fail, status: -71|write port txch \d+ failed|"
                        r"descriptor read/\d+, error -(71|110)|not accepting address|over-current|Undervoltage")
+POWER_ALARM_LOG = re.compile(r"over-current|Undervoltage")
 NOT_DRIVERS = ("btusb", "usb_storage", "uas")
 
 
@@ -587,16 +590,19 @@ def _since_plugged(lines, port, plugged):
     return lines
 
 
-def power_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"), plugged=""):
-    """True when the Pi says its supply is too low or the kernel log shows this port failing for want of power
-    since the adapter was plugged in. None when neither can be read, so nothing is guessed."""
+def startup_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"), plugged=""):
+    """Explicit power alarms or this port's USB errors since it was plugged in.
+
+    A transport timeout alone cannot establish its cause. None means the state
+    could not be read; an empty string means no matching evidence was found.
+    """
     try:
         sensors = list(Path(hwmon).iterdir())
     except OSError:
         sensors = []
     for sensor in sensors:
         if _read(sensor / "in0_lcrit_alarm") == "1":
-            return True
+            return POWER
     own = re.compile(r"(?<![\w.-])%s[:\s]" % re.escape(port))
     for command in (["dmesg"], ["journalctl", "-k", "-b", "-q", "--no-pager", "-o", "cat", "-n", "500"]):
         try:
@@ -606,9 +612,16 @@ def power_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"), p
         if result.returncode != 0 or not result.stdout.strip():
             continue
         lines = _since_plugged(result.stdout.splitlines(), port, plugged)
-        return any(POWER_LOG.search(line) and (own.search(line) or "over-current" in line or "Undervoltage" in line)
-                   for line in lines)
+        if any(POWER_ALARM_LOG.search(line) for line in lines):
+            return POWER
+        return USB_ERROR if any(POWER_LOG.search(line) and own.search(line) for line in lines) else ""
     return None
+
+
+def power_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"), plugged=""):
+    """Compatibility boolean for the existing power-or-transport trouble check."""
+    reason = startup_trouble(port, runner, hwmon, plugged)
+    return None if reason is None else bool(reason)
 
 
 def package_installed(package, dpkg_info=Path("/var/lib/dpkg/info")):
@@ -647,8 +660,9 @@ def explain(item, modules=Path("/lib/modules"), firmware=Path("/lib/firmware"), 
     firmware_applies = not native or any(name in rtw89_drivers for name in (item.get("bound") or [driver]))
     if firmware_applies and chip is not None and chip[2] and not has_firmware(chip[2], firmware):
         return dict(item, why=FIRMWARE, package="" if package_installed(chip[3], dpkg_info) else chip[3])
-    if power_trouble(item["port"], runner, hwmon, item.get("plugged", "")):
-        return dict(item, why=POWER)
+    trouble = startup_trouble(item["port"], runner, hwmon, item.get("plugged", ""))
+    if trouble:
+        return dict(item, why=trouble)
     return dict(item, why=STALLED)
 
 
@@ -675,6 +689,9 @@ def stall_words(item):
         return item["label"], "Firmware missing. This system needs newer firmware."
     if why == POWER:
         return item["label"], "Needs more power. Use a powered hub."
+    if why == USB_ERROR:
+        from quartermaster.system.language import message as ui_message
+        return item["label"], ui_message("USB initialization error. Save, replug, and check kernel logs.")
     return item["label"], "On USB but not starting. Replug it or use a powered hub."
 
 

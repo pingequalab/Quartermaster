@@ -2345,6 +2345,7 @@
     "USB errors": "Errores USB",
     "USB has too little memory for the stick": "USB no tiene suficiente memoria para el receptor",
     "USB hub power": "Alimentación del concentrador",
+    "USB initialization error. Save, replug, and check kernel logs.": "Error al inicializar USB. Guarda, vuelve a conectar y revisa los registros del kernel.",
     "USB load warning": "Aviso de carga USB",
     "USB monitor": "Monitor USB",
     "USB monitor debug": "Depuración de monitor USB",

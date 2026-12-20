@@ -2345,6 +2345,7 @@
     "USB errors": "USB 錯誤",
     "USB has too little memory for the stick": "USB 記憶體不足以運行接收棒",
     "USB hub power": "USB 集線器供電",
+    "USB initialization error. Save, replug, and check kernel logs.": "USB 啟動錯誤。請儲存記錄、重新插拔，並檢查核心記錄。",
     "USB load warning": "USB 負載警告",
     "USB monitor": "USB 監聽",
     "USB monitor debug": "USB 監聽除錯",
