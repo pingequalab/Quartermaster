@@ -104,6 +104,7 @@ class Recon:
         self.fleet = None
         self._selected_scans = None
         self._closed_selected_scans = None
+        self._popular_channels = None
         self._scan_recovery = None
         self.sound = sound or AlertSound()
         self.clock = clock
@@ -161,6 +162,7 @@ class Recon:
                 self.adapters = hardware.wifi_adapters()
             self.errors.clear()
             self._closed_selected_scans = None
+            self._popular_channels = None
             self._scout_positions.clear()
             self._remember_position(self.gps.snapshot())
             self.devices.clear()
@@ -181,7 +183,7 @@ class Recon:
                 self._accepting_observations = True
                 self.started = time.monotonic()
                 self.state = "running"
-            usable = self._usable()
+            usable = self._priority_roles(self._usable())
             self._selected_roles(usable)  # Reserve before recovering old selected leases.
             self._reserve_selected(usable)
             self._scan_recovery = selected_scan.RecoveryGroup(selected=[a["interface"] for a in usable
@@ -267,7 +269,21 @@ class Recon:
     def _selected_roles(self, adapters):
         if self._selected_scans is None and any("scan_selection" in a for a in adapters):
             self._selected_scans = selected_scan.Selections()
-        return self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
+        result = self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
+        if getattr(self, "_popular_channels", None) is not None:
+            self._popular_channels.observe(result)
+        return result
+
+    def _priority_roles(self, adapters):
+        if self.cfg.get("wifi_channel_priority", "auto") != "popular":
+            return adapters
+        if self._popular_channels is None:
+            self._popular_channels = selected_scan.Popular(self.cfg, self.root / "logs")
+        return self._popular_channels.attach(adapters)
+
+    def _channel_priority_status(self):
+        priority = getattr(self, "_popular_channels", None)
+        return priority.status if priority is not None else {"state": "off"}
 
     def _usable(self):
         return radio_choices.wifi_adapters([a for a in self.adapters if a.get("bands") or not a.get("phy")], self.cfg)
@@ -292,15 +308,15 @@ class Recon:
     def _follow_adapters(self, session=None):
         session = self._stop if session is None else session
         fleet, deep = self.fleet, self.deep
-        if self._hotplug and hasattr(fleet, "refresh"):
+        if (self._hotplug or self._popular_channels is not None) and hasattr(fleet, "refresh"):
             try:
-                adapters = hardware.wifi_adapters()
+                adapters = hardware.wifi_adapters() if self._hotplug else self.adapters
                 # Discovery can outlive the bounded stop. Apply it only to the session that requested it.
                 with self._observing(session) as admitted:
                     if not admitted:
                         return
                     self.adapters = adapters
-                    usable = self._usable()
+                    usable = self._priority_roles(self._usable())
                     self._selected_roles(usable)
                     self._reserve_selected(usable)
                     if self._scan_recovery is not None:
@@ -338,6 +354,8 @@ class Recon:
             _stop_source("Restoring Recon selected Wi-Fi bands", self._selected_scans.close)
             self._closed_selected_scans = self._selected_scans
             self._selected_scans = None
+        if self._popular_channels is not None:
+            _stop_source("Stopping Recon channel priority", self._popular_channels.close)
         if self._scan_recovery is not None:
             _stop_source("Restoring previous Recon scan ownership", self._scan_recovery.close)
         deadline = time.monotonic() + STOP_TIMEOUT

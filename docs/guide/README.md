@@ -34,6 +34,7 @@ A few words used everywhere in this guide:
 - [BabelFin comparison and bench checks](babelfin.md): matching 18-pin routes, different auxiliary sockets and read-only host diagnostics.
 - [PALPack USB scanner and GPIO GPS](palpack.md): CardputerZero-only draft settings, wiring review and bench acceptance.
 - [Getting the most networks](more-networks.md): what helps, what does not, and how to compare two drives.
+- [Channel priority experiment](channel-priority.md): optional learned-channel revisits, full sweeps, coverage tradeoffs and how to return to Auto.
 - [Drive performance and diagnostics](performance.md): monitor Off/On controls, measurements and support export.
 - [Recording durability and recovery](recording-recovery.md): recording protections for interrupted saves and large log details.
 - [Local recordings without GPS](local-recordings.md): opt-in summaries and observation rows, missing-position handling and local file controls.

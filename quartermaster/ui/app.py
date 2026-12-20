@@ -683,6 +683,21 @@ class App:
                 return
             self.stale()
             return
+        if key == "wifi_channel_priority":
+            if value not in ("auto", "popular"):
+                return
+            if self.wardriving or self.recon_running or self._drive_waits or any(
+                    getattr(mode, "state", "") == "stopping" for mode in (self.drive, self.recon)):
+                return self.toast(ui_message("Stop scanning before changing channel priority"), AMBER, 5)
+            previous = self.cfg.get(key, "auto")
+            self.cfg[key] = value
+            if not self.save():
+                self.cfg[key] = previous
+                return
+            self.recon.cfg = dict(self.cfg)
+            self.toast(ui_message("Channel priority saved for the next scan"), GOLD, 5)
+            self.stale()
+            return
         if key == "radio_assignments":
             from quartermaster.system.radio_choices import entries
             if self.wardriving or self.recon_running:

@@ -4,7 +4,7 @@ import re
 import threading
 import time
 
-from quartermaster.radio import autoconnect, helper_client, managed_scan, scan_roles
+from quartermaster.radio import autoconnect, helper_client, managed_scan, scan_roles, channel_priority
 from quartermaster.radio.wifi import ScanUnavailable
 from quartermaster.system.radio_choices import BANDS, frequency_band
 
@@ -28,6 +28,9 @@ class Selection(scan_roles.Roles):
         self.attempts, self.next_attempt = 0, 0.0
         self.error = ""
         self.invalid = False
+
+    def _ordinary_full(self, requested, capabilities):
+        return requested == capabilities
 
     def _proposal(self, adapter):
         client = None
@@ -73,7 +76,7 @@ class Selection(scan_roles.Roles):
         if adapter.get("type") == "803":
             self._invalid("Selected bands require a managed-mode adapter")
         self.invalid = False
-        if requested == capabilities:
+        if self._ordinary_full(requested, capabilities):
             # No frequency restriction is needed. In particular do not take
             # built-in internet connectivity away from NetworkManager.
             self.reason, self.error = "selected-all", ""
@@ -144,6 +147,259 @@ class Selection(scan_roles.Roles):
         self.close()
 
 
+class _NoPriorityHistory(Exception):
+    pass
+
+
+class PopularSelection(Selection):
+    """Use the same owned transport, with full coverage between priority requests."""
+
+    def __init__(self, adapter, **options):
+        super().__init__(adapter, **options)
+        self.original = adapter["priority_original"]
+        self.profile = adapter["priority_profile"]
+        self.priority_enabled = True
+        self.fallback_reason = "no-history"
+        self.schedule = None
+        self.phase = ""
+
+    def _ordinary_full(self, requested, capabilities):
+        return not self.priority_enabled and super()._ordinary_full(requested, capabilities)
+
+    def _proposal(self, adapter):
+        proposal = super()._proposal(adapter)
+        if self.priority_enabled and not self.profile.usable(proposal["freqs"]):
+            raise _NoPriorityHistory()
+        return proposal
+
+    def _ordinary(self, adapter, halt):
+        # A disappearing history profile never permits a scan while ownership
+        # is uncertain. Explicit bands retain their original managed plan.
+        if self.priority_enabled and self.proxy is not None:
+            if not self._restore(self.proxy):
+                raise managed_scan.Pending("USB scan ownership restoration pending")
+            self.proxy = None
+        self.priority_enabled = False
+        self.phase = ""
+        self.error = ""
+        if "scan_selection" not in self.original:
+            if any(adapter.get(k) != self.original.get(k) for k in ("radio_id", "interface", "phy")):
+                self._invalid("Adapter changed; restart scanning to apply selected bands")
+            self.reason = "ordinary"
+            return self.original
+        return super().prepare(adapter, halt)
+
+    def prepare(self, adapter, halt):
+        if self.closed or halt.is_set():
+            raise managed_scan.Pending("Wi-Fi scans are stopping")
+        permitted = (self.assignment or {}).get("freqs", adapter.get("freqs") or ())
+        if self.priority_enabled and self.attempts >= 3 and "scan_selection" not in self.original:
+            self.fallback_reason = "failed"
+            return self._ordinary(adapter, halt)
+        if not self.priority_enabled or not self.profile.usable(permitted):
+            return self._ordinary(adapter, halt)
+        try:
+            prepared = super().prepare(adapter, halt)
+        except _NoPriorityHistory:
+            return self._ordinary(adapter, halt)
+        if self.schedule is None:
+            self.schedule = channel_priority.Scheduler(prepared["scan_freqs"], self.profile, clock=self.clock)
+        else:
+            self.schedule.update(prepared["scan_freqs"], self.profile)
+        frequencies, kind = self.schedule.next()
+        self.phase = kind
+        return dict(prepared, scan_freqs=list(frequencies), scan_policy="popular-" + kind)
+
+    def succeeded(self, adapter):
+        if adapter.get("scan_policy") in ("popular-full", "popular-priority"):
+            self.schedule.succeeded(adapter["scan_policy"].removeprefix("popular-"), adapter["scan_freqs"])
+            super().succeeded(dict(adapter, scan_policy="selected-bands"))
+        else:
+            super().succeeded(adapter)
+
+    def failed(self, adapter, exc):
+        if adapter.get("scan_policy") in ("popular-full", "popular-priority"):
+            super().failed(dict(adapter, scan_policy="selected-bands"), exc)
+        else:
+            super().failed(adapter, exc)
+
+    @property
+    def status(self):
+        status = super().status
+        status.update(policy="popular", phase=self.phase,
+                      history_channels=len(self.profile.scores),
+                      **(self.schedule.status() if self.schedule is not None else
+                         {"full_age_seconds": None, "priority_passes": 0}))
+        if not self.priority_enabled and not self.closed:
+            status.update(state=self.fallback_reason, phase="",
+                          reason="Popular channels unavailable; ordinary scans restored" if self.fallback_reason == "failed"
+                          else "No usable history; original scanning restored")
+        return status
+
+
+class Popular:
+    """One opt-in USB choice per session; history and discovery never block scans."""
+
+    def __init__(self, cfg, logs, *, active=lambda _: False, history_factory=channel_priority.History,
+                 connect=helper_client.connect, clock=time.monotonic):
+        self.cfg, self.connect, self.clock = cfg, connect, clock
+        self.lock = threading.Lock()
+        self.closed = False
+        self.chosen = None
+        self.chosen_profile = None
+        self.retired = False
+        self.plan = None
+        self.closed_status = None
+        self.worker = None
+        self.attempts, self.retry_at = 0, 0.0
+        self.state, self.reason = "off", ""
+        self.history = None
+        if cfg.get("wifi_channel_priority", "auto") == "popular":
+            if any(cfg.get(key) for key in ("deep_scan", "direct_scan", "radio_tuning")):
+                self.state, self.reason = "incompatible", "Turn off monitor mode, direct scans and radio tuning"
+            else:
+                self.state = "pending"
+                self.history = history_factory(logs, active=active)
+                self.history.start()
+
+    @staticmethod
+    def _bands(adapter):
+        return tuple(adapter.get("scan_selection", adapter.get("bands") or ()))
+
+    @classmethod
+    def _frequencies(cls, adapter):
+        return tuple(f for f in adapter.get("freqs") or () if type(f) is int and
+                     frequency_band(f) in cls._bands(adapter))
+
+    def _discover(self, adapters, profile):
+        client, chosen = None, None
+        reason = "No eligible disconnected USB adapter"
+        try:
+            client, _, _ = self.connect()
+            if client is None or managed_scan.SELECTED_FEATURE not in (getattr(client, "features", None) or ()):
+                reason = "Popular channels need the updated radio helper"
+                return
+            reports = client.request("adapters", timeout=5).get("adapters", [])
+            choices = []
+            for adapter in adapters:
+                identity, phy = adapter.get("radio_id", ""), adapter.get("phy")
+                if (adapter.get("external") is not True or adapter.get("identity_ambiguous") or
+                        not IDENTITY.fullmatch(identity) or not phy or adapter.get("type") == "803" or
+                        sum(a.get("radio_id") == identity for a in adapters) != 1 or
+                        sum(a.get("phy") == phy for a in adapters) != 1 or adapter.get("scan_error")):
+                    continue
+                report = next((r for r in reports if r.get("interface") == adapter.get("interface")), {})
+                if (report.get("phy") != phy or report.get("usb") is not True or
+                        report.get("connected") is not False or report.get("default_route") is not False or
+                        type(report.get("ifindex")) is not int or report["ifindex"] <= 0):
+                    continue
+                enabled = set(report.get("freqs") or ())
+                permitted = [f for f in self._frequencies(adapter) if f in enabled]
+                if profile.usable(permitted):
+                    choices.append(adapter)
+            if choices:
+                chosen = min(choices, key=lambda a: (not set(BANDS).issubset(a.get("bands") or ()),
+                                                    a["radio_id"], a["interface"]))
+                reason = ""
+        except (OSError, ValueError, TypeError, helper_client.HelperError):
+            reason = "Popular-channel discovery unavailable"
+        finally:
+            if client is not None:
+                try:
+                    client.close()
+                except (OSError, helper_client.HelperError):
+                    pass
+            with self.lock:
+                if not self.closed:
+                    self.chosen = chosen
+                    self.chosen_profile = profile if chosen else None
+                    self.reason = reason
+                    self.state = "pending" if chosen else "no-adapter"
+                    self.retry_at = self.clock() + 5.0
+
+    def _retire(self, adapters, state, reason):
+        self.state, self.reason, self.retired = state, reason, True
+        if self.plan is None:
+            return adapters
+        if not self.plan.closed:
+            self.plan.close()
+        if self.plan.proxy is None or self.plan.proxy.state in ("fallback", "restored"):
+            return adapters
+        # A reused name/PHY must not fall into an ordinary scan before the old
+        # owner confirms restoration. Other physical radios keep scanning.
+        return [dict(a, scan_plan=self.plan, scan_selection=list(self._bands(a)), channel_priority="popular", priority_retiring=True,
+                     scan_error="USB scan ownership restoration pending")
+                if any(a.get(k) and a.get(k) == self.chosen.get(k) for k in ("interface", "phy", "radio_id"))
+                else a for a in adapters]
+
+    def attach(self, adapters):
+        with self.lock:
+            if self.closed or self.history is None:
+                return adapters
+            if self.retired:
+                return self._retire(adapters, self.state, self.reason)
+            profile = self.chosen_profile if self.chosen is not None else self.history.snapshot()
+            if profile is None:
+                self.state = "pending" if self.history.status()["state"] in ("new", "building") else "no-history"
+                return adapters
+            if self.chosen is None and not any(profile.usable(self._frequencies(a)) for a in adapters
+                                              if a.get("external") is True):
+                self.state = "no-history"
+                return adapters
+            if self.chosen is None:
+                if ((self.worker is None or not self.worker.is_alive()) and self.attempts < 3 and
+                        self.clock() >= self.retry_at):
+                    self.attempts += 1
+                    self.worker = threading.Thread(target=self._discover, args=(list(adapters), profile),
+                                                   daemon=True, name="channel-priority-discovery")
+                    self.worker.start()
+                return adapters
+            matches = [a for a in adapters if all(a.get(k) == self.chosen.get(k)
+                       for k in ("radio_id", "interface", "phy"))]
+            if len(matches) != 1:
+                return self._retire(adapters, "no-adapter", "Selected priority adapter is unavailable")
+            chosen = matches[0]
+            # Never silently follow an identity reused by another physical radio.
+            if (sum(a.get("radio_id") == chosen.get("radio_id") for a in adapters) != 1 or
+                    sum(a.get("phy") == chosen.get("phy") for a in adapters) != 1):
+                return self._retire(adapters, "failed", "Priority adapter identity is not unique")
+            if self._bands(chosen) != self._bands(self.chosen) or self._frequencies(chosen) != self._frequencies(self.chosen):
+                return self._retire(adapters, "failed", "Priority adapter capabilities changed; original scanning restored")
+            return [dict(a, scan_selection=list(self._bands(a)), channel_priority="popular",
+                         priority_profile=profile, priority_original=a) if a is chosen else a for a in adapters]
+
+    def observe(self, adapters):
+        with self.lock:
+            for adapter in adapters:
+                if adapter.get("channel_priority") == "popular" and isinstance(adapter.get("scan_plan"), PopularSelection):
+                    self.plan = adapter["scan_plan"]
+
+    @property
+    def status(self):
+        with self.lock:
+            out = {"state": self.state, "reason": self.reason, "interface": (self.chosen or {}).get("interface", ""),
+                   "phase": "", "full_age_seconds": None, "priority_passes": 0, "history_channels": 0}
+            if self.plan is not None:
+                out.update(self.closed_status if self.closed_status is not None else self.plan.status)
+            if self.history is not None:
+                out["history_truncated"] = bool(self.history.status().get("truncated"))
+            if self.retired and not self.closed:
+                out.update(state=self.state, reason=self.reason)
+                if self.plan is not None and self.plan.proxy is not None and self.plan.proxy.state not in ("fallback", "restored"):
+                    out["state"] = "pending"
+            if self.closed:
+                out["state"] = "pending" if self.plan is not None and self.plan.status["state"] == "pending" else "stopped"
+            return out
+
+    def close(self):
+        with self.lock:
+            if not self.closed and self.plan is not None:
+                self.closed_status = self.plan.status
+            self.closed = True
+            if self.history is not None:
+                self.history.close()
+
+
 class Selections:
     def __init__(self, *, held=None, guard_factory=autoconnect.Guard, **options):
         self.guard = guard_factory() if held is None else None
@@ -162,6 +418,9 @@ class Selections:
                 return [dict(a, scan_error="Wi-Fi scans are stopping") for a in adapters]
             out = []
             for adapter in adapters:
+                if adapter.get("priority_retiring"):
+                    out.append(adapter)
+                    continue
                 if "scan_selection" not in adapter:
                     out.append(adapter)
                     continue
@@ -169,12 +428,21 @@ class Selections:
                         (adapter.get("phy") and sum(a.get("phy") == adapter["phy"] for a in adapters) != 1)):
                     adapter = dict(adapter, scan_error="Selected-band adapter identity is not unique")
                 key = (adapter.get("radio_id"), adapter.get("interface"), adapter.get("phy"))
+                factory = PopularSelection if adapter.get("channel_priority") == "popular" else Selection
+                prior = self.plans.get(key)
+                if prior is not None and type(prior) is not factory:
+                    if not prior.closed:
+                        prior.close()
+                    if prior.proxy is not None and prior.proxy.state not in ("fallback", "restored"):
+                        out.append(dict(adapter, scan_plan=prior,
+                                        scan_error="USB scan ownership restoration pending"))
+                        continue
                 if key not in self.plans or self.plans[key].closed:
                     self.plans = {k: p for k, p in self.plans.items() if not p.closed}
                     if len(self.plans) >= 32:
                         out.append(dict(adapter, scan_error="Too many selected-band adapters"))
                         continue
-                    self.plans[key] = Selection(adapter, held=self.held, **self.options)
+                    self.plans[key] = factory(adapter, held=self.held, **self.options)
                 out.append(dict(adapter, scan_plan=self.plans[key]))
             return out
 

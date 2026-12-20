@@ -52,6 +52,10 @@ class Hardware(Screen):
             scanning = {a["interface"]: a for a in app.recon.radio_status()}
             if app.recon.deep is not None:
                 deep = app.recon.deep.status()
+        source = app.drive if status is not None else app.recon if app.recon_running else None
+        get_priority = getattr(source, "_channel_priority_status", None)
+        priority = get_priority() if callable(get_priority) else {}
+        priority = priority if isinstance(priority, dict) else {}
         monitor = (deep or {}).get("monitor")
         guard = (status or {}).get("power") or {}
         parked = set(guard.get("parked") or ()) | set((deep or {}).get("paused") or ())
@@ -85,7 +89,7 @@ class Hardware(Screen):
                 card.update(bands=(), detail=scan_error_words(live["error"]), detail_color=AMBER, right="")
             elif live:
                 card["right"] = plural(live.get("sweeps") or 0, "sweep")
-                if live.get("active_policy") == "auto-highband":
+                if live.get("active_policy") in ("auto-highband", "popular-full", "popular-priority", "popular-pending"):
                     card["bands"] = live.get("active_bands", ())
             elif wifi_health.words(adapter.get("wifi_health", {})):
                 from quartermaster.ui.screens.radio_assignments import scan_error_words
@@ -110,6 +114,17 @@ class Hardware(Screen):
                         card.update(detail=ui_message("Requested: %s") % assignment_words(radio_choices.label(assigned)),
                                     right=ui_message("Waiting") if status is not None or app.recon_running else "")
             cards.append(card)
+        if app.cfg.get("wifi_channel_priority") == "popular":
+            from quartermaster.ui.channel_priority import hardware_detail, phase_words, state_words
+            interface = priority.get("interface", "")
+            interface = interface if isinstance(interface, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface) else ""
+            active = priority.get("state") == "active"
+            cards.append({"tag": "WIFI", "color": GOLD, "title": ui_message("Channel priority") +
+                          (" · " + interface if interface else ""),
+                          "right": phase_words(priority) if active else "",
+                          "detail": hardware_detail(priority) if active else state_words(priority.get("state")) if source else
+                                    ui_message("Starts with the next wardrive or Recon."),
+                          "detail_color": GOLD if active else AMBER if source else MUTED})
         shown = {a["interface"] for a in app.hw.adapters}
         if deep is not None and monitor is not None and monitor.get("interface") not in shown:
             cards.append(self.monitor_card(monitor, deep, scanning.get(monitor.get("interface"))))

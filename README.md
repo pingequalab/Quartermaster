@@ -150,6 +150,7 @@ New to Quartermaster? The [user guide](docs/guide/README.md) explains everything
 - [Languages](docs/guide/languages.md): separate regional packs, English fallback and translation review.
 - [Wi-Fi adapters](docs/guide/wifi-adapters.md) · [Power and USB hubs](docs/guide/power.md) · [Getting the most networks](docs/guide/more-networks.md) · [Deep scan](docs/guide/deep-scan.md)
 - [Drive performance and diagnostics](docs/guide/performance.md): drive measurements, monitor controls and support export.
+- [Channel priority experiment](docs/guide/channel-priority.md): optional learned-channel revisits, full sweeps and coverage limits.
 - [Recording durability and recovery](docs/guide/recording-recovery.md): recording protections, interrupted logs and responsive log details.
 - [Top-port USB expansion board](docs/guide/top-port-usb.md) · [CardConverter V2 integration work](docs/guide/cardconverter-v2.md) · [BabelFin comparison and bench checks](docs/guide/babelfin.md)
 - [PALPack USB scanner and GPIO GPS](docs/guide/palpack.md): opt-in CardputerZero development profile.
@@ -974,6 +975,7 @@ Your nodes, flashing a node and the two node modes are not in Settings. They are
 | | Radio assignments | Choose Wi-Fi bands per adapter or select a Bluetooth controller | Auto for every radio |
 | | Wi-Fi bands kept | All, 2.4 GHz, 5 GHz, 6 GHz, 5 + 6 GHz | All |
 | | Pause between sweeps | None, 1 s, 3 s, 10 s | None |
+| | Channel priority | Auto, Popular + full sweeps (experimental) | Auto |
 | | Power guard | On, Off | On |
 | | USB hub power | Auto, Hub has power | Auto |
 | | Weakest signal kept | Everything, -90, -85, -80, -70 dBm | Everything |

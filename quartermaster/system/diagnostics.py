@@ -10,13 +10,21 @@ from quartermaster.system.clock_health import ClockStatus
 FILE = "quartermaster-diagnostics.json"
 SETTINGS = frozenset(("deep_scan", "deep_scan_all", "deep_scan_plan", "direct_scan", "radio_tuning",
                       "wifi_adapters", "wifi_bands", "ble_adapter", "ble", "log_rows", "gps_max_hdop",
-                      "power_guard", "usb_warn_ma"))
+                      "power_guard", "usb_warn_ma", "wifi_channel_priority"))
 AUDIO_COUNTS = ("pending", "coalesced", "expired", "played", "failures")
 USB_CONNECTION_STATES = ("pending", "held", "already-blocked", "connected", "unmanaged", "unavailable",
                          "user-override", "error", "restore-pending", "restored")
 WIFI_ROLE_STATES = ("pending", "all-bands", "5+6", "helper-unavailable", "waiting-for-reservation",
                    "fallback", "restore-pending", "restored")
 WIFI_SELECTION_STATES = ("active", "pending", "failed", "stopped")
+
+
+def channel_priority_status(source):
+    """Only bounded policy state and counts; never learned frequencies or radio identities."""
+    getter = getattr(source, "_channel_priority_status", None)
+    if not callable(getter):
+        return None
+    return performance.channel_priority_snapshot(getter())
 
 
 def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
@@ -55,6 +63,9 @@ def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
                 found["wifi_allocation"] = {"state": state}
     source = max((s for s in (drive, recon) if s is not None),
                  key=lambda s: getattr(s, "state", "") in ("running", "stopping"), default=None)
+    priority = channel_priority_status(source)
+    if priority is not None:
+        found["channel_priority"] = priority
     selected_status = getattr(source, "_selected_scan_status", None)
     if callable(selected_status):
         selections = selected_status()

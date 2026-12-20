@@ -312,6 +312,7 @@ class Wardrive:
         self._scan_roles = None
         self._selected_scans = None
         self._closed_selected_scans = None
+        self._popular_channels = None
         self._closed_scan_roles = None
         self._scan_recovery = None
         self._scan_recovery_blocked = set()
@@ -450,6 +451,7 @@ class Wardrive:
         self._stop.clear()
         self._closed_scan_roles = None
         self._closed_selected_scans = None
+        self._popular_channels = None
         self._scan_recovery_blocked.clear()
         with self._usb_connection_lock:
             self._usb_closed_connections = None
@@ -458,6 +460,7 @@ class Wardrive:
         self.waiting, self._waited_at = True, None
         if self.log_without_fix != "off":
             self.waiting, self._started = False, time.monotonic()
+        chosen = self._priority_roles(chosen)
         self._sync_usb_connections(chosen)
         if not self.lora_only:
             self._scan_recovery = selected_scan.RecoveryGroup(factory=managed_scan.Recovery,selected=[a["interface"] for a in chosen if a.get("external")])
@@ -1001,10 +1004,11 @@ class Wardrive:
         self._set_aside(self.tracker.forget(limit, idle))
 
     def _follow_adapters(self):
-        if self._hotplug and hasattr(self.fleet, "refresh"):
+        if (self._hotplug or self._popular_channels is not None) and hasattr(self.fleet, "refresh"):
             try:
-                self.adapters = hardware.wifi_adapters()
-                chosen = self._chosen_adapters()
+                if self._hotplug:
+                    self.adapters = hardware.wifi_adapters()
+                chosen = self._priority_roles(self._chosen_adapters())
                 self._sync_usb_connections(chosen)
                 if self._scan_recovery is not None:
                     chosen = self._recovered_adapters(chosen)
@@ -1038,7 +1042,21 @@ class Wardrive:
         if self._selected_scans is None and any("scan_selection" in a for a in adapters):
             self._selected_scans = selected_scan.Selections(held=lambda iface:
                 self._usb_connection_status().get(iface) in ("held", "already-blocked"))
-        return self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
+        result = self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
+        if getattr(self, "_popular_channels", None) is not None:
+            self._popular_channels.observe(result)
+        return result
+
+    def _priority_roles(self, adapters):
+        if self.lora_only or self.cfg.get("wifi_channel_priority", "auto") != "popular":
+            return adapters
+        if self._popular_channels is None:
+            self._popular_channels = selected_scan.Popular(self.cfg, self.logs, active=self.owns_log)
+        return self._popular_channels.attach(adapters)
+
+    def _channel_priority_status(self):
+        priority = getattr(self, "_popular_channels", None)
+        return priority.status if priority is not None else {"state": "off"}
 
     def _automatic_roles(self, adapters):
         """Auto retains each adapter's ordinary supported-band scan path.
@@ -1131,6 +1149,8 @@ class Wardrive:
             _stop_source("Restoring selected Wi-Fi bands", self._selected_scans.close)
             self._closed_selected_scans = self._selected_scans
             self._selected_scans = None
+        if self._popular_channels is not None:
+            _stop_source("Stopping channel priority", self._popular_channels.close)
         self._close_usb_connections()
         for thread in self._threads:
             if thread.ident is not None:
@@ -1231,6 +1251,9 @@ class Wardrive:
         monitor = performance.monitor_snapshot(monitor_stats)
         if monitor is not None:
             found["monitor"] = monitor
+        priority = performance.channel_priority_snapshot(self._channel_priority_status())
+        if priority is not None:
+            found["channel_priority"] = priority
         self._performance_report = found
         try:
             for log in self.log_paths or ([self._local_log] if self._local_log is not None else []):

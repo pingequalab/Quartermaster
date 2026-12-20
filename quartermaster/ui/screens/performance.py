@@ -13,7 +13,21 @@ def seconds(value):
     return "%.2f s" % value if isinstance(value, (int, float)) else ui_message("Unknown")
 
 
-def drive_rows(found, *, include_monitor=True):
+def priority_rows(found):
+    priority = performance.channel_priority_snapshot(found)
+    if priority is None:
+        return []
+    from quartermaster.ui.channel_priority import full_age, phase_words
+    return [("", ui_message("Channel priority"), GOLD),
+            (ui_message("Status"), phase_words(priority)),
+            (ui_message("Learned channels"), str(priority.get("history_channels", 0))),
+            (ui_message("Last full sweep"), full_age(priority)),
+            (ui_message("Priority passes"), str(priority.get("priority_passes", 0))),
+            (ui_message("Full sweeps"), str(priority.get("full_sweeps", 0))),
+            (ui_message("Priority sweeps"), str(priority.get("priority_sweeps", 0)))]
+
+
+def drive_rows(found, *, include_monitor=True, include_priority=True):
     if not found:
         return [("", ui_message("No performance report for this drive."), MUTED)]
     rows = [(ui_message("Measured"), seconds(found.get("seconds"))),
@@ -43,6 +57,8 @@ def drive_rows(found, *, include_monitor=True):
                  (ui_message("Processing"), seconds(radio.get("processing_seconds", 0)))]
     if include_monitor:
         rows += monitor_rows(found.get("monitor") or {})
+    if include_priority:
+        rows += priority_rows(found.get("channel_priority"))
     rows += [("", ui_message("Whole drive totals, including every rotated log part. GPS gaps include the first fix wait."), MUTED),
              ("", ui_message("New entries count the first adapter to add a tracked network. A very long drive can forget "
               "and rediscover entries. With fix counts observations, not saved rows."), MUTED)]
@@ -110,7 +126,8 @@ class Diagnostics(Details):
                      (ui_message("Recent failures"), str(audio.get("failures", 0))),
                      ("", ui_message("Queue full counts extra tone requests. Their detections remain logged."), MUTED)]
         if "drive" in found:
-            rows += drive_rows(found["drive"], include_monitor="usb_monitor_debug" not in found)
+            rows += drive_rows(found["drive"], include_monitor="usb_monitor_debug" not in found,
+                               include_priority="channel_priority" not in found)
         if "usb_autoconnect" in found:
             counts = found["usb_autoconnect"]
             rows += [("", ui_message("USB auto-connect"), GOLD),
@@ -138,6 +155,7 @@ class Diagnostics(Details):
                      (ui_message("Waiting"), str(counts["pending"])),
                      (ui_message("Unavailable"), str(counts["failed"])),
                      (ui_message("Stopped"), str(counts["stopped"]))]
+        rows += priority_rows(found.get("channel_priority"))
         return rows
 
     def handle(self, key, app):

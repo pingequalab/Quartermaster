@@ -16,6 +16,26 @@ MAX_BYTES = 64 * 1024
 MAX_DEPTH = 12
 MAX_FREQUENCIES = 512
 COUNTERS = ("observations", "new", "with_fix", "without_fix", "filtered", "waiting", "late", "errors")
+CHANNEL_PRIORITY_STATES = ("no-history", "incompatible", "no-adapter", "pending", "active", "failed", "stopped")
+
+
+def channel_priority_snapshot(status):
+    """Keep bounded optional scheduling evidence, never radio or observation identities."""
+    if not isinstance(status, dict) or status.get("state") not in CHANNEL_PRIORITY_STATES:
+        return None
+    out = {"state": status["state"]}
+    if status.get("phase") in ("full", "priority"):
+        out["phase"] = status["phase"]
+    for key in ("full_sweeps", "priority_sweeps", "priority_passes", "history_channels"):
+        value = status.get(key)
+        if type(value) is int and 0 <= value <= 1_000_000:
+            out[key] = value
+    age = status.get("full_age_seconds")
+    if type(age) in (int, float) and 0 <= age <= 31_536_000 and math.isfinite(age):
+        out["full_age_seconds"] = round(age, 1)
+    if type(status.get("history_truncated")) is bool:
+        out["history_truncated"] = status["history_truncated"]
+    return out
 
 
 def radio_info(adapter):
@@ -85,6 +105,10 @@ def _report(found):
         if not isinstance(found["version"], str) or len(found["version"]) > 64:
             raise ValueError("Invalid performance version")
         clean["version"] = found["version"]
+    if "channel_priority" in found:
+        priority = channel_priority_snapshot(found["channel_priority"])
+        if priority is not None:
+            clean["channel_priority"] = priority
     if "radios" in found:
         radios = found["radios"]
         if not isinstance(radios, list) or len(radios) > MAX_RADIOS + 1:

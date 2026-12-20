@@ -38,6 +38,11 @@ NetworkManager can schedule a connected adapter differently because it must also
 The built-in Wi-Fi keeps that responsibility when it provides internet access. Measure its actual scan
 rate rather than assuming the same timing as a disconnected USB adapter.
 
+The optional [Channel priority experiment](channel-priority.md) revisits learned channels on one eligible
+USB radio between full sweeps. Auto remains unchanged. A shorter priority sweep is not equivalent to a
+faster full-band sweep, and rare-channel networks can be delayed or missed while moving. Compare both
+coverage and unique-network yield before keeping the experiment enabled.
+
 **Pause between sweeps** adds a rest after each sweep to save battery. [Power guard](power.md) spaces out the sweeps of an adapter only while USB power runs short. To hear each channel more often, add adapters or [nodes](nodes.md).
 
 The completed-scan rate is a measurement, not a speed limit. For example, one completed scan every five

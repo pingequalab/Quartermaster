@@ -61,6 +61,11 @@ and leaves Monitor mode separately selectable. Completion notifications, persist
 requests and temporary USB auto-connect protection remain available. Compare network yield on hardware
 before treating a different band choice as an improvement.
 
+The separate **Channel priority** experiment is Off in effect when its default **Auto** is selected.
+**Popular + full sweeps** can revisit learned channels on one eligible disconnected USB adapter, while
+retaining full sweeps and explicit band limits. It does not change the other adapters or the Monitor setting.
+See [eligibility, status and coverage limits](channel-priority.md) before enabling it.
+
 The **Hardware** screen shows each Wi-Fi adapter and its current scan status. For an explicit selection, requested bands are shown as a
 request until scanning is ready. Active badges then show the actual assigned scan bands; an error does not
 pretend the requested bands are active. The full physical capability report is retained. A tri-band adapter

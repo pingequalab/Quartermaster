@@ -58,6 +58,11 @@ Older drives and a drive interrupted before a clean stop may have no performance
 | Stop + save | Time from stopping until the existing logs, summaries and aircraft/mesh files have finished. The small performance file itself is written afterward. |
 | Sync max | Slowest periodic sync operation, including the wait for the writer lock. |
 
+When the optional [Channel priority experiment](channel-priority.md) is used, the report also shows the
+policy's final state, learned-channel count, age of the most recent successful full sweep, completed full
+and priority sweep totals, and priority passes since that full sweep. These bounded measurements exclude
+radio identities and the learned frequency list. Auto does not add a priority section to the report.
+
 Radio numbers follow first use in this drive. Drivers and USB model IDs help identify adapters. Network interface
 names are not exported because some contain a MAC address. Identical USB radios are not distinguished by serial
 number. The current frame protocol combines monitor listeners before delivering networks, so their network
