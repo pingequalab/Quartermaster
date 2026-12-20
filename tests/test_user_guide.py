@@ -24,7 +24,7 @@ SCREEN_WORDS = {
                                    "Raspberry Pi DIY"),
     "quartermaster/ui/screens": ("Plug in a USB GPS or connect a receiver through gpsd.", "Check adapter",
                                  "GPS searching", "No fix yet", "Start wardrive", "Stop wardrive",
-                                 "New wardrive", "Upload again", "Test keys", "Radio for aircraft (RTL-SDR)",
+                                 "New wardrive", "Upload this log", "Test keys", "Radio for aircraft (RTL-SDR)",
                                  "K3: Aircraft", "Add your upload keys under Settings > Keys.",
                                  "Automatic uploads are off. Hold K3 and choose Upload now.",
                                  "GPS fix lost. Logging pauses until it is back."),

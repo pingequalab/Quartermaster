@@ -240,22 +240,28 @@ def test_repair_keeps_confirmed_mesh_progress_and_valid_rejection_reasons(tmp_pa
     assert uploads.Ledger(path).entry(name, "wdgwars") == entry
 
 
-def test_manual_upload_follows_accepted_job_without_sending_later_files(tmp_path):
+def test_manual_upload_follows_both_saved_jobs_without_admitting_a_future_file(tmp_path):
     calls = []
+    jobs = {FIRST: 7, SECOND: 8}
+    attempts = {FIRST: 0, SECOND: 0}
 
     def sender(service, path, *args, **kwargs):
         calls.append((service, path.name, kwargs.get("job")))
-        if len(calls) < 3:
-            return uploads.Outcome(uploads.RETRY, "Queued / processing", job=7, pending=True)
+        attempts[path.name] += 1
+        if attempts[path.name] < 3:
+            return uploads.Outcome(uploads.RETRY, "Queued / processing", job=jobs[path.name], pending=True)
         return uploads.Outcome(uploads.DONE, "Finished processing")
 
     up = make_uploader(tmp_path, sender)
     up.kick(manual=True)
+    (up.logs_dir / THIRD).write_text("saved after the manual request\n")
     delays = loop_passes(up, 5)
-    assert calls == [("wdgwars", FIRST, None), ("wdgwars", FIRST, 7), ("wdgwars", FIRST, 7)]
+    assert calls == [("wdgwars", FIRST, None), ("wdgwars", SECOND, None),
+                     ("wdgwars", FIRST, 7), ("wdgwars", SECOND, 8),
+                     ("wdgwars", FIRST, 7), ("wdgwars", SECOND, 8)]
     assert delays[1:3] == list(uploads.JOB_POLL_BACKOFF[:2])
-    assert up.ledger.state(FIRST, "wdgwars") == uploads.DONE
-    assert up.ledger.entry(SECOND, "wdgwars") == {} and up.status()["next_try"] is None
+    assert all(up.ledger.state(name, "wdgwars") == uploads.DONE for name in (FIRST, SECOND))
+    assert up.ledger.entry(THIRD, "wdgwars") == {} and up.status()["next_try"] is None
 
 
 def test_manual_pending_job_resumes_after_restart_without_new_upload_permission(tmp_path):
@@ -288,7 +294,7 @@ def test_automatic_checks_of_manual_job_are_bounded_and_one_press_resumes_the_sa
     assert calls == [None, 7, 7, 7, 7]
 
 
-def test_turning_auto_off_keeps_polling_accepted_work_and_manual_offline_attempt_is_not_repeated(tmp_path):
+def test_turning_auto_off_keeps_accepted_work_but_requires_a_manual_batch_for_other_files(tmp_path):
     cfg, calls = {"auto_upload": True}, []
 
     def sender(service, path, *args, **kwargs):
@@ -296,14 +302,19 @@ def test_turning_auto_off_keeps_polling_accepted_work_and_manual_offline_attempt
         return uploads.Outcome(uploads.DONE) if kwargs.get("job") else \
             uploads.Outcome(uploads.RETRY, job=7, pending=True)
 
-    up = make_uploader(tmp_path, sender, cfg)
+    up = make_uploader(tmp_path, sender, cfg, names=(FIRST,))
     loop_passes(up, 4, before=lambda step: cfg.update(auto_upload=False) if step == 2 else None)
+    assert calls == [(FIRST, None), (FIRST, 7)]
+    (up.logs_dir / SECOND).write_text("saved after switching to manual\n")
+    loop_passes(up, 2)
     assert calls == [(FIRST, None), (FIRST, 7)]
     up.sender = lambda service, path, *a, **kw: calls.append((path.name, kw.get("job"))) or \
         uploads.Outcome(uploads.RETRY, "No internet")
     up.kick(manual=True)
-    loop_passes(up, 4)
-    assert calls == [(FIRST, None), (FIRST, 7), (SECOND, None)]
+    delays = loop_passes(up, uploads.MAX_MANUAL_FAILURES + 2)
+    assert calls == [(FIRST, None), (FIRST, 7)] + [(SECOND, None)] * uploads.MAX_MANUAL_FAILURES
+    assert delays[1:uploads.MAX_MANUAL_FAILURES] == list(uploads.BACKOFF[:uploads.MAX_MANUAL_FAILURES - 1])
+    assert up.status()["next_try"] is None
 
 
 def test_pending_auth_failure_waits_for_key_repair_without_posting_other_files(tmp_path):
@@ -343,8 +354,8 @@ def test_multiple_pending_jobs_are_polled_fairly_without_resetting_the_delay(tmp
     for name, job in ((FIRST, 7), (SECOND, 8)):
         up.ledger.record(name, "wdgwars", uploads.Outcome(uploads.RETRY, job=job), 1)
     delays = loop_passes(up, 8)
-    assert calls == [7, 8, 7, 8, 7, 8, 7, 8]
-    assert delays == [8, 10, 10, 20, 20, 30, 30, 60]
+    assert calls == [7, 8] * 8
+    assert delays == [8, 10, 20, 30, 60, 60, 60, 60]
 
 
 @pytest.mark.parametrize("auto", [False, True])

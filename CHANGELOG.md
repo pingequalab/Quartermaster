@@ -1,15 +1,20 @@
 # Changelog
 
-## Unreleased
+## 1.5.12~rc1
 
+- **One-action saved upload batches.** Upload all saved records the current eligible files and configured destinations in the local upload ledger. Accepted WDGWars jobs no longer prevent later files from being submitted. Manual batches continue through processing, bounded retries and app restarts without admitting recordings saved after the request. Stored job IDs and confirmed multipart progress are retained. Upload this log now scopes the manual request to that log. Active recordings and local records without GPS remain excluded.
+- Distinguish queued uploads, server processing, storage failures and exhausted retries in the upload controls. Manual retries pause after five failed attempts per file/destination, and accepted jobs retain the bounded status-check policy. Genuine service, credential and storage failures remain visible; one button press cannot guarantee acceptance by a remote service.
 - **Optional exact channel sharing.** Add Share channels under Channel priority. Eligible USB adapters and verified supported local nodes receive capability-aware frequency shares. The runtime expands replacement coverage and checks fresh matching receipts before reducing old shares. Empty shares stay idle. Unsupported or separately configured radios remain independent and are identified as such. Auto remains unchanged; the mode does not activate on installation.
 - **Scout reconnection during recording.** A previously verified Scout session can recover automatically after a supported transport interruption, using a fresh verified connection with a two-attempt budget for that activity. Stop, cancellation, ownership changes and intentional disconnects prevent automatic reopening. Ambiguous sessions retain the required quiet lease-expiry wait. A recovered Scout must establish new plan receipts; a shared-channel activity falls back to ordinary scans after participant loss rather than reusing stale assignments.
 - Allow established Scout POLL, ACK and STATUS replies a separately bounded one-second receive budget from the original request start. Writes, connection identity, clock checks, framing, observation-age rules and GPS handling retain their existing checks. No failed frame is replayed.
 - Reject incomplete node Wi-Fi and Bluetooth lines that cross a recording boundary, including hub-relayed records. Complete observations already accepted for the old recording keep their existing save path.
+- Keep generic hub and wireless-node status screens usable in the DIY package without importing CardputerZero-only Scout modules. Cover ready, unplugged and error states on both Waveshare display profiles; CardputerZero retains its Scout recovery status.
 - **Optional two-USB scan roles.** Add Full + popular (2 USB) under Channel priority. One eligible USB adapter keeps ordinary full scans while a second revisits learned channels with periodic full sweeps. Activation requires two distinct eligible Auto adapters, compatible permitted frequencies and fresh confirmed ordinary-scan completions. With no suitable pair or history, ordinary scans continue. Loss of the full-scan role retires the experiment; the companion returns to ordinary scans only after confirmed ownership cleanup. Auto remains the default, and the existing Popular option retains its behavior.
 - Show requested, waiting and active role status separately. Hardware identifies the full and popular interfaces; performance reports retain only the policy, bounded completion ages and existing counters. Add translated labels in every existing language pack, with their preview status unchanged.
 - Fence scan-policy and reservation creation against Stop in Wardrive and Recon. Late discovery and completion callbacks cannot activate the stopped coordinator or leave a newly admitted selection outside cleanup.
 - Document the differences between Auto, full/popular companion scans and exact shared-channel requests. Internal Wi-Fi, Bluetooth and saved scanning preferences keep their existing behavior. Scout firmware and its separate GPS connection are unchanged. Automated checks do not establish a speed improvement, RF reception or long-duration hardware acceptance.
+
+This is a local test candidate. It has not replaced the stable store release, and the new sharing policy is not enabled on installation.
 
 ## 1.5.11
 

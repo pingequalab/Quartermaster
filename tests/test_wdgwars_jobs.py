@@ -51,8 +51,7 @@ def test_queued_job_survives_restart_and_only_polls_its_canonical_route(tmp_path
 @pytest.mark.parametrize("aircraft", [False, True])
 def test_pending_only_pass_finishes_accepted_file_but_leaves_other_logs_untouched(tmp_path, monkeypatch, aircraft):
     path, key_path = setup_upload(tmp_path, aircraft)
-    later = make_log(tmp_path / "logs", name="quartermaster_20261119-110640.wigle.csv")
-    before = path.read_bytes(), later.read_bytes()
+    before = path.read_bytes()
     requests = []
     monkeypatch.setattr(uploads, "WDGWARS_AIRCRAFT_BATCH", 1)
 
@@ -68,6 +67,10 @@ def test_pending_only_pass_finishes_accepted_file_but_leaves_other_logs_untouche
     monkeypatch.setattr(uploads, "_request", request)
     up = uploads.Uploader(tmp_path, {"auto_upload": False}, accounts_path=key_path)
     assert up.run_pass() is True
+    # A processing receipt must not grant permission for a subsequently saved file.
+    # The initial unrestricted pass is allowed to send every file already present.
+    later = make_log(tmp_path / "logs", name="quartermaster_20261119-110640.wigle.csv")
+    before = before, later.read_bytes()
     restarted = uploads.Uploader(tmp_path, {"auto_upload": False}, accounts_path=key_path)
     assert restarted.run_pass(pending_only=True) is False
     assert [item[0] for item in requests] == (["POST", "GET", "POST"] if aircraft else ["POST", "GET"])

@@ -1628,8 +1628,15 @@ class App:
             return self.toast(ui_message("Add a key first under Settings > Keys"), AMBER, 4)
         if not self.upload_status()["files"]:
             return self.toast(ui_message("There are no finished logs to send yet"), AMBER)
-        self.uploader.send_again(name)
+        queued = self.uploader.send_again(name)
         self.stale()
+        if type(queued) is int:
+            if not queued:
+                if self.upload_status().get("queue_error"):
+                    return self.toast(ui_message("Upload queue could not be saved. Check storage."), AMBER, 5)
+                return self.toast(ui_message("No uploads queued. Check log status."), AMBER)
+            return self.toast(ui_message("Queued: %s") % screens.plural(queued, "upload"))
+        # Older injected uploaders may not expose the admitted batch size.
         self.toast(ui_message("Uploading now"))
 
     def delete_log(self, entry):

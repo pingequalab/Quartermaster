@@ -283,12 +283,13 @@ def hub_note(app):
     hub = app.nodes.hub()
     if hub is None:
         return None
-    from quartermaster.ui.scout_gpio import recovery_required, recovery_view
-    automatic = recovery_view(app, hub)
-    if automatic:
-        return automatic["detail"], automatic["color"]
-    if recovery_required(app, hub):
-        return ui_message("Scout hub link interrupted. Recovery required."), AMBER
+    if getattr(app, "cardputer", False) is True:
+        from quartermaster.ui.scout_gpio import recovery_required, recovery_view
+        automatic = recovery_view(app, hub)
+        if automatic:
+            return automatic["detail"], automatic["color"]
+        if recovery_required(app, hub):
+            return ui_message("Scout hub link interrupted. Recovery required."), AMBER
     if not hub["connected"]:
         return ui_message("The hub is unplugged. Wireless nodes wait for it."), AMBER
     if hub["error"]:

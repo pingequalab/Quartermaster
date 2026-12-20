@@ -54,8 +54,9 @@ def test_manual_click_at_event_clear_is_not_delayed_until_the_idle_timeout(tmp_p
         kick_at_boundary.set()
 
     def run_pass(pending_only=False):
-        passes.append(pending_only)
-        if not pending_only:
+        assert pending_only is True  # Scoped durable intent, never a blanket Auto-off pass.
+        passes.append(up._job_polls.get((FIRST, 7)))
+        if (FIRST, 7) not in up._job_polls:
             manual_pass.set()
             up._stop.set()
         return False
@@ -63,6 +64,9 @@ def test_manual_click_at_event_clear_is_not_delayed_until_the_idle_timeout(tmp_p
     click = threading.Thread(target=kick)
     up._wake, up._wake_lock = BoundaryWake(), ObservedLock()
     up.run_pass, up._pending_jobs = run_pass, lambda: set()
+    up._authorize_manual = lambda name: {(FIRST, "wdgwars")}
+    up._manual_work = lambda: set()
+    up._job_polls = {(FIRST, 7): uploads.JOB_POLL_LIMIT}
     up.kick()  # An ordinary wake with Auto off cannot authorize a new upload.
     up.start()
     try:
@@ -71,7 +75,7 @@ def test_manual_click_at_event_clear_is_not_delayed_until_the_idle_timeout(tmp_p
         assert kick_at_boundary.wait(WAIT)
         allow_clear.set()
         assert manual_pass.wait(WAIT), (passes, delays, up._manual)
-        assert passes == [True, False]
+        assert passes == [uploads.JOB_POLL_LIMIT, None]
         assert delays == [8, uploads.IDLE_CHECK]
     finally:
         allow_clear.set()
@@ -131,7 +135,7 @@ def test_kicks_during_upload_resume_the_accepted_job_without_resending(tmp_path)
         finish_send.set()
         up.stop()
     assert not worker.is_alive()
-    assert passes == [False, False, True]
+    assert passes == [True, True, True]
     assert calls == [(FIRST, None), (FIRST, 7)]
     ledger = uploads.Ledger(up.ledger.path)
     assert ledger.state(FIRST, "wdgwars") == uploads.DONE

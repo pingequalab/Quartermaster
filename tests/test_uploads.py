@@ -410,7 +410,7 @@ def test_a_damaged_aircraft_or_mesh_file_is_refused_and_the_logs_after_it_still_
     assert up.ledger.entry(damaged.name, "wardrift")["detail"] == "The %s file cannot be read" % kind
 
 
-def test_with_only_when_asked_no_next_try_is_promised(tmp_path, monkeypatch):
+def test_manual_batch_promises_bounded_retries_then_requires_another_request(tmp_path, monkeypatch):
     from quartermaster.ui import gfx, screens
     monkeypatch.setattr(uploads, "BACKOFF", (0.3,) * 5)
     monkeypatch.setattr(uploads, "IDLE_CHECK", 0.1)
@@ -431,14 +431,19 @@ def test_with_only_when_asked_no_next_try_is_promised(tmp_path, monkeypatch):
     up.start()
     try:
         up.kick(manual=True)
-        assert until(lambda: len(calls) == 3)
-        time.sleep(0.6)
+        assert until(lambda: up.status()["next_try"] is not None)
         status = up.status()
-        assert len(calls) == 3 and status["next_try"] is None
+        assert len(calls) == 3 and status["manual_waiting"] == 3
+        assert "Next try in" in screens.Uploads.headline(status, time.time())[0]
+        assert until(lambda: up.status()["manual_paused"] == 3 and up.status()["next_try"] is None)
+        assert len(calls) == 3 * uploads.MAX_MANUAL_FAILURES
+        time.sleep(0.2)  # Further idle wakeups cannot renew exhausted manual permission.
+        assert len(calls) == 3 * uploads.MAX_MANUAL_FAILURES
+        status = up.status()
         assert screens.Uploads.headline(status, time.time()) == ("3 uploads waiting. Press OK to send", gfx.AMBER)
         cfg["auto_upload"] = True
         up.kick()
-        assert until(lambda: up.status()["next_try"] is not None) and len(calls) >= 6
+        assert until(lambda: up.status()["next_try"] is not None) and len(calls) >= 3 * (uploads.MAX_MANUAL_FAILURES + 1)
         cfg["auto_upload"] = False
         assert up.status()["next_try"] is None
     finally:

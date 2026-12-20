@@ -76,34 +76,37 @@ RF receipt. Firmware and drivers can vary their dwell times, omit unsupported ch
 observations on a channel that was visited. Periodic full sweeps reduce the risk from learned-channel
 revisits, but cannot guarantee that a moving receiver hears every network or every alert target.
 
-## What Scout evidence can establish today
+## Scout evidence in this policy
 
-Scout's current configuration, plan identifier, state and reported sweep count are useful for displaying
-its role and activity. They are not enough to remove host frequency work. The current node status has no
-host receipt timestamp dedicated to a valid scan-status frame and no success receipt for each permitted
-channel. General link traffic can update link freshness without proving a completed scan. A sweep count
-also does not identify which parts completed successfully or which plan was used for every part.
+Full + popular deliberately keeps Scout additive. It does not request a shared node-plan ticket or remove
+USB frequencies because a Scout is connected. Scout's configuration, plan identifier, reported state and
+sweep count remain useful for displaying its role and activity, but this policy does not use them as
+replacement coverage. Selecting Full + popular leaves Scout firmware, protocol, transport timing, GPS and
+plan scheduling unchanged.
 
-An idle hub is not a scanner. A live connection is not fresh reception evidence. A configured 5 GHz plan
-does not prove coverage of every host-permitted 5 GHz frequency. Consequently, this candidate keeps Scout
-additive and never subtracts USB frequencies because Scout is connected. It leaves Scout firmware, protocol,
-transport timing, GPS and plan scheduling unchanged.
+The separate **Share channels** implementation does track a dedicated host receipt timestamp for a valid
+node scan-status frame. It combines that fresh status with matching PLAN and START acknowledgements and
+the exact current plan and activity. Those receipts establish operational assignment, not successful RF
+reception on every channel. General link traffic, a sweep counter or the word Live alone is insufficient.
+An idle hub is not a scanner. See [node receipts and ownership](shared-channels.md#node-receipts-and-ownership)
+for the implemented checks and their limits.
 
-## Future channel sharing
+## Relationship to Share channels
 
-`quartermaster/radio/work_plan.py` is a separate bounded, deterministic allocation helper for evaluating
-frequency shares. It accepts a legal target set, eligible radio capabilities and optional measured cost
-estimates. It reports any required frequencies that no participant can cover. Its cost estimate is a
-scheduling model, not measured throughput or a guarantee of optimal RF performance. This first two-USB
-policy does not apply those exclusive shares to the live radios.
+`quartermaster/radio/work_plan.py` is the bounded, deterministic allocation helper used by the separate
+optional Share channels policy. It accepts a legal target set, eligible radio capabilities and optional
+measured cost estimates. It reports any required frequencies that no participant can cover. Its cost
+estimate is a scheduling model, not measured throughput or a guarantee of optimal RF performance.
+Full + popular does not apply those exclusive shares to the live radios.
 
-A future implementation that removes overlapping work needs an explicit handoff before deployment:
+The [shared-channel runtime](shared-channels.md#handoff-order) implements a staged transition before reducing
+old assignments. Its ownership rules include:
 
 1. Establish the legal target frequencies independently of the currently surviving adapters. Losing an
    adapter must not silently shrink the required coverage set.
 2. Propose shares only within each radio's live capabilities, user limits, ownership and connection role.
-3. Add replacement coverage first. Have the new owner acknowledge the exact plan generation and complete
-   the required scan work before removing that work from the previous owner.
+3. Add replacement coverage first. Require the new owner's matching request-completion or node
+   acknowledgement/status receipts before removing that work from the previous owner.
 4. Tie receipts to physical identity, plan generation, channel set and host monotonic time. Reject stale,
    out-of-order, duplicate or incomplete receipts. Nodes need protocol evidence for this; generic link
    liveness is not a replacement.
@@ -112,9 +115,9 @@ A future implementation that removes overlapping work needs an explicit handoff 
 6. Bound ownership attempts and reassignment frequency. Measure driver overhead, completed work and newly
    observed networks without treating a higher request count as a performance gain.
 
-Automatic channel sharing must also account for single-radio nodes that switch between scanning and
-ESP-NOW reception. A hub's relay role cannot be counted as continuous scan coverage. Any future changes to
-those schedules require separate firmware and physical acceptance work.
+Wireless ESP-NOW nodes remain independent in the current Share channels policy. A hub's relay role cannot
+be counted as continuous scan coverage. Extending exact assignments to those single-radio wireless
+schedules would require separate scheduling, firmware and physical acceptance work.
 
 ## Status and privacy
 

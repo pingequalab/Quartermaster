@@ -84,8 +84,70 @@ def test_filtered_upload_uses_the_selected_radio_log(tmp_path, monkeypatch, kind
     requested = []
     monkeypatch.setattr(app, "upload_now", lambda name=None: requested.append(name))
     app.push(screens.Logs(kind))
+    assert ("U", "Upload this log") in app.screen.hints(app)
     press(app, "U")
     assert requested == [paths[kind].name]
+
+
+def test_all_logs_upload_remains_available_when_local_row_is_highlighted(tmp_path, monkeypatch):
+    app = make_app(tmp_path, keys=KEYS)
+    paths = saved_files(app)
+    files = app.log_files()
+    local = dict(files[0], name="quartermaster_20261215-130000.nofix.csv", local=True)
+    files.append(local)
+    monkeypatch.setattr(app, "log_files", lambda: files)
+    requested = []
+    monkeypatch.setattr(app, "upload_now", lambda name=None: requested.append(name))
+    app.push(screens.Logs())
+    app.screen.index = len(files) - 1
+    assert ("U", "Upload all saved") in app.screen.hints(app)
+    press(app, "U")
+    assert requested == [None]
+    assert set(paths) == {"wifi", "aircraft", "mesh"}
+
+
+def test_individual_log_hints_distinguish_initial_upload_and_rejected_retry(tmp_path):
+    app = make_app(tmp_path, keys=KEYS)
+    paths = saved_files(app)
+    entry = next(item for item in app.log_files() if item["path"] == paths["aircraft"])
+    detail = screens.LogDetail(entry)
+    assert ("U", "Upload this log") in detail.hints(app)
+    app.uploader.ledger.record(entry["name"], "wdgwars", uploads.Outcome(uploads.REJECTED, "Refused"),
+                               app.uploader.clock())
+    assert ("U", "Retry this log") in detail.hints(app)
+
+
+@pytest.mark.parametrize("queued, expected", [(0, "No uploads queued. Check log status."),
+                                               (2, "Queued: 2 uploads"), (None, "Uploading now")])
+def test_manual_upload_toast_reports_admission_not_immediate_network_activity(tmp_path, monkeypatch, queued, expected):
+    app = make_app(tmp_path, keys=KEYS)
+    saved_files(app)
+    requested = []
+    monkeypatch.setattr(app.uploader, "send_again", lambda name=None: requested.append(name) or queued)
+    app.upload_now("quartermaster_20261215-120000.aircraft.json.gz")
+    assert requested == ["quartermaster_20261215-120000.aircraft.json.gz"]
+    assert app.toast_text == expected
+
+
+def test_accepted_job_checks_are_not_presented_as_new_file_submissions():
+    from quartermaster.ui.screens.uploads import headline
+    status = {"current": ("quartermaster_20261215-120000.aircraft.json.gz", "wdgwars"),
+              "current_action": "poll"}
+    assert headline(status, 0)[0] == "Checking upload progress at WDGWars"
+    status["current_action"] = "submit"
+    assert headline(status, 0)[0] == "Sending 20261215-120000 to WDGWars"
+
+
+def test_failed_manual_queue_write_reports_storage_instead_of_empty_work(tmp_path, monkeypatch):
+    app = make_app(tmp_path, keys=KEYS)
+    saved_files(app)
+    monkeypatch.setattr(app.uploader, "send_again", lambda name=None: 0)
+    status = app.upload_status()
+    status["queue_error"] = "The queue cannot be saved"
+    monkeypatch.setattr(app, "upload_status", lambda: status)
+    app.upload_now()
+    assert app.toast_text == "Upload queue could not be saved. Check storage."
+    assert not app.sent
 
 
 @pytest.mark.parametrize("kind", ["aircraft", "mesh"])

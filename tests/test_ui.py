@@ -219,7 +219,7 @@ def test_an_empty_list_offers_only_the_keys_that_do_something(tmp_path):
     Viewer.folder.mkdir()
     (Viewer.folder / "quartermaster_20261118-110640.track.csv").write_text("time\n")
     assert [screen.hints(app) for screen in lists] == [
-        [("OK", "Details"), ("U", "Upload now"), ("Tab", "Type"), ("S", "Sites"), ("Esc", "Back")],
+        [("OK", "Details"), ("U", "Upload all saved"), ("Tab", "Type"), ("S", "Sites"), ("Esc", "Back")],
         [("A", "Add"), ("D", "Remove"), ("Esc", "Back")], [("A", "Add"), ("D", "Remove"), ("Esc", "Back")],
         [("D", "Remove"), ("Esc", "Back")], [("U", "Upload logs"), ("D", "Delete"), ("F/X", "Move"), ("Esc", "Back")]]
 
@@ -350,14 +350,14 @@ def test_upload_again_says_so_when_nothing_is_sent_for_the_log(tmp_path):
     press(app, "ESC")
     app.screen.index = files.index(finished)
     press(app, "ENTER", "U")
-    assert app.screen.entry == finished and app.toast_text == "Uploading now"
+    assert app.screen.entry == finished and app.toast_text == "Queued: 3 uploads"
     assert app.uploader.run_pass() is False and app.sent == [(service, finished["name"]) for service in uploads.SERVICES]
     press(app, "U")
     assert (app.toast_text, app.toast_color) == ("Nothing to send for this log", gfx.AMBER)
     assert app.uploader.run_pass() is False and len(app.sent) == 3
     app.uploader.ledger.record(finished["name"], "wigle", uploads.Outcome(uploads.REJECTED, "Refused"), NOW)
     press(app, "U")
-    assert app.toast_text == "Uploading now" and app.uploader.marks(finished["name"])["wigle"] == "waiting"
+    assert app.toast_text == "Queued: 1 upload" and app.uploader.marks(finished["name"])["wigle"] == "waiting"
     app.uploader.run_pass()
     assert app.sent[3:] == [("wigle", finished["name"])]
 
@@ -1068,7 +1068,7 @@ def test_uploads_screen_reports_each_site(tmp_path, drawn):
     assert "2 uploads waiting" in text and text.count("KEY SAVED") == 2 and "NO KEY" in text
     assert "1 waiting" in text and "0 sent" in text
     press(app, "ENTER")
-    assert "Uploading now" in app.toast_text
+    assert app.toast_text == "Queued: 2 uploads"
     app.uploader.run_pass()
     app.stale()
     text = screen_text(app, drawn)
@@ -1092,7 +1092,7 @@ def test_logs_says_how_to_send_by_hand_when_automatic_uploads_are_off(tmp_path, 
     assert "3 uploads waiting. Press U to send" in text and "Manual" in text
     assert app.screen.VISIBLE == 6 and app.screen.refresh == 2.0
     press(app, "U")
-    assert "Uploading now" in app.toast_text
+    assert app.toast_text == "Queued: 3 uploads"
     press(app, "S")
     assert "3 uploads waiting. Press OK to send" in screen_text(app, drawn).split("\n")
 
