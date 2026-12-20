@@ -704,6 +704,39 @@ def test_events_that_end_by_themselves_forget_what_they_told_and_start_again():
     until(lambda: not readers())
 
 
+def test_retired_reader_cannot_finish_current_sweep_after_listener_replacement():
+    now = [10.0]
+    events, children, _ = listening(lambda: now[0])
+    before = set(readers())
+    assert events.start()
+    retired = children[0]
+    retired_thread = next(iter(set(readers()) - before))
+    try:
+        # poll() can report exit before the reader drains buffered stdout.
+        retired.ended = 1
+        now[0] = 41.0
+        assert events.start() and len(children) == 2
+        current = children[1]
+        current.say("wlan1 (phy #1): scan started")
+        until(lambda: events.look("wlan1") == (1, 0, True))
+        events.wake()  # A normal notification does not retire this listener.
+
+        retired.say("wlan1 (phy #1): scan finished")
+        retired.end()
+        retired_thread.join(2)
+        assert not retired_thread.is_alive()
+        assert events.look("wlan1") == (1, 0, True)
+        assert events.child is current and events.alive()
+
+        current.say("wlan1 (phy #1): scan finished")
+        until(lambda: events.look("wlan1") == (1, 1, False))
+        assert events.alive()
+    finally:
+        retired.end()
+        events.stop()
+        until(lambda: not readers())
+
+
 def test_a_child_that_will_not_end_is_killed():
     events, children, _ = listening()
     assert events.start()

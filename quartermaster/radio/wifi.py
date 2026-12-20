@@ -99,7 +99,7 @@ class ScanEvents:
             for line in child.stdout:
                 found = _EVENT(line)
                 if found:
-                    self.note(found.group(1), found.group(2))
+                    self.note(found.group(1), found.group(2), _child=child)
         except Exception:
             faults.note("Reading the scan events of the kernel")
         with self.lock:
@@ -116,9 +116,15 @@ class ScanEvents:
         except OSError:
             pass
 
-    def note(self, interface, kind):
+    def note(self, interface, kind, *, _child=None):
         now = self.clock()
         with self.lock:
+            # An exited listener can still have buffered stdout while start()
+            # installs its replacement. Admit events and check ownership under
+            # the same lock, so a retired reader cannot finish a current sweep.
+            # Ordinary wake() calls change generation, not listener ownership.
+            if _child is not None and (self.closed or self.child is not _child):
+                return
             entry = self.seen.setdefault(interface, [0, 0, None, None])
             if kind == "started":
                 entry[0], entry[2], entry[3] = entry[0] + 1, now, now
