@@ -54,3 +54,15 @@ def test_old_or_empty_sources_do_not_invent_a_band_assignment():
     for empty in ([], None, "private-error", {}):
         source._selected_scan_status = lambda: empty
         assert "wifi_selections" not in diagnostics.collect({}, [], source)
+
+
+def test_failure_export_keeps_only_bounded_enum_totals():
+    source = drive({})
+    safe = dict(selected("failed"), failure_phase="scan", failure_category="timeout")
+    bad = dict(selected("failed"), failure_phase="scan", failure_category="private-error")
+    malformed = dict(selected("failed"), failure_phase=[], failure_category="buffers")
+    source._selected_scan_status = lambda: [safe, bad, malformed] + [safe] * 100
+    found = diagnostics.collect({}, [], source)
+    assert found["wifi_selection_failures"] == [{"phase": "scan", "category": "timeout", "count": 30}]
+    assert "private" not in json.dumps(found)
+    assert "interface" not in json.dumps(found["wifi_selection_failures"])

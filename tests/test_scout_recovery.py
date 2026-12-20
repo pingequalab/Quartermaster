@@ -3,11 +3,12 @@
 from dataclasses import replace
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 from quartermaster.nodes import esp32, scout_managed
-from quartermaster.nodes.scout_poll import Frame, Kind, ProtocolError, TransportError
+from quartermaster.nodes.scout_poll import ClockCheckTimeout, Frame, Kind, ProtocolError, TransportError
 from quartermaster.system import hardware
 from tests import test_scout_managed
 from tests.test_scout_managed import connection, pump
@@ -42,7 +43,7 @@ def recoverable(shared):
     return device, env, leases, connector
 
 
-@pytest.mark.parametrize("timeouts", [1, 2])
+@pytest.mark.parametrize("timeouts", [1, 2, 3, 4, 5])
 def test_periodic_clock_timeout_retries_only_query_before_request(shared, timeouts):
     device, env, leases, connector = connection(shared)
     connector.pause = lambda seconds: advance_firmware(device, seconds)
@@ -59,8 +60,9 @@ def test_periodic_clock_timeout_retries_only_query_before_request(shared, timeou
 
     env.clock = slow_clock
     assert port.read_node_record() == (b"", None)
-    assert calls == [.4] * (timeouts + 1)
-    assert device.clock() - start < 1.31
+    assert calls[:timeouts] == [.4] * timeouts
+    assert 0 < calls[-1] <= .4
+    assert device.clock() - start < 3.0
     assert leases.mark is None and leases.owner is not None and not port.closed
     assert Frame.decode(device.writes[-1]).kind == Kind.POLL
     port.close()
@@ -75,17 +77,231 @@ def test_exhausted_clock_timeout_is_distinct_and_never_sends_serial_request(shar
 
     def timeout(remaining):
         calls.append(remaining)
-        advance_firmware(device, .4)
-        raise subprocess.TimeoutExpired("clock-query", .4)
+        advance_firmware(device, remaining)
+        raise subprocess.TimeoutExpired("clock-query", remaining)
 
     env.clock = timeout
     with pytest.raises(OSError) as failure:
         port.read_node_record()
     assert "core clock check timed out" in str(failure.value.__cause__)
     assert "environment changed" not in str(failure.value.__cause__)
-    assert calls == [.4] * 3 and device.clock() - start == pytest.approx(1.3)
+    assert calls == pytest.approx([.4] * 5 + [.15])
+    assert device.clock() - start == pytest.approx(3.0)
     assert len(device.writes) == writes and port.closed and env.closed
     assert leases.owner is None and leases.mark == scout_managed.RECOVERY_MARK
+
+
+@pytest.mark.parametrize("delay,recovers", [(1.0, True), (3.1, False)])
+def test_success_returned_after_query_deadline_needs_a_new_fresh_check(shared, delay, recovers):
+    device, env, leases, connector = connection(shared)
+    connector.pause = lambda seconds: advance_firmware(device, seconds)
+    port = connector.open()
+    device.clock.now += 3
+    before, calls = len(device.writes), []
+
+    def delayed_success(remaining):
+        calls.append(remaining)
+        assert len(device.writes) == before and not device.pending
+        if len(calls) == 1:
+            advance_firmware(device, delay)
+
+    env.clock = delayed_success
+    if recovers:
+        assert port.read_node_record() == (b"", None)
+        assert len(calls) == 2 and not port.closed and leases.mark is None
+        port.close()
+    else:
+        with pytest.raises(OSError):
+            port.read_node_record()
+        assert len(calls) == 1 and len(device.writes) == before
+        assert port.closed and leases.mark == scout_managed.RECOVERY_MARK
+
+
+@pytest.mark.parametrize("boundary", ["data-fragment", "record-ack", "command-fragment"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_bounded_query_wait_preserves_retained_fragments_without_replaying(shared, boundary, fails):
+    device, env, leases, connector = connection(shared)
+    connector.pause = lambda seconds: advance_firmware(device, seconds)
+    port = connector.open()
+    line = native(b"L,1," + b"x" * 80, b"@")
+    if boundary != "command-fragment":
+        assert device.enqueue(line)
+    start, prior_commands = len(device.writes), len(device.node.commands)
+    guard = port.client.io.before_transaction
+    queries, paused = [], []
+
+    def slow_clock(remaining):
+        queries.append(remaining)
+        assert len(device.writes) == paused[0] and not device.pending
+        if fails or len(queries) <= 4:
+            advance_firmware(device, remaining)
+            raise subprocess.TimeoutExpired("clock-query", remaining)
+
+    def boundary_guard():
+        previous = Frame.decode(device.writes[-1])
+        kind = port.client.io._kind
+        at_boundary = (boundary == "record-ack" and kind == "ACK" or
+                       boundary == "data-fragment" and kind == "POLL" and
+                       device.responses[-1].kind == Kind.DATA and device.responses[-1].fragment == 0 or
+                       boundary == "command-fragment" and kind == "COMMAND" and
+                       previous.kind == Kind.COMMAND and previous.fragment == 0)
+        if not paused and at_boundary:
+            advance_firmware(device, 2.1)
+            paused.append(len(device.writes))
+            env.clock = slow_clock
+        guard()
+
+    port.client.io.before_transaction = boundary_guard
+    operation = (lambda: port.write(native(b"HELLO"))) if boundary == "command-fragment" else port.read_node_record
+    if fails:
+        with pytest.raises(OSError):
+            operation()
+        assert len(device.writes) == paused[0] and port.closed
+        assert leases.mark == scout_managed.RECOVERY_MARK
+        assert len(device.node.commands) == prior_commands
+    else:
+        result = operation()
+        assert len(queries) == 5 and not port.closed and leases.mark is None
+        assert device.lib.qm_sp2_active()
+        if boundary == "command-fragment":
+            assert result == len(native(b"HELLO"))
+            assert device.node.commands[prior_commands:] == ["HELLO"]
+        else:
+            assert result[0] == line and device.lib.qm_sp2_queued() == 0
+        frames = [Frame.decode(wire) for wire in device.writes[start:]]
+        identities = [(frame.kind, frame.sequence, frame.fragment) for frame in frames]
+        assert len(identities) == len(set(identities))
+        port.close()
+
+
+def test_query_retry_does_not_reopen_or_replay_an_already_expiring_firmware_lease(shared):
+    device, env, leases, connector = connection(shared)
+    connector.pause = lambda seconds: advance_firmware(device, seconds)
+    port = connector.open()
+    before, queries = len(device.writes), []
+    advance_firmware(device, 28.5)
+
+    def timeout_then_success(remaining):
+        queries.append(remaining)
+        if len(queries) <= 4:
+            advance_firmware(device, remaining)
+            raise subprocess.TimeoutExpired("clock-query", remaining)
+
+    env.clock = timeout_then_success
+    with pytest.raises(OSError):
+        port.read_node_record()
+    assert not device.lib.qm_sp2_active() and port.closed
+    assert leases.mark == scout_managed.RECOVERY_MARK
+    # Expiry is not recoverable by these host-only retries. A silent old-session
+    # request is terminal, and must not be followed by OPEN, replay or CLOSE.
+    frames = [Frame.decode(wire) for wire in device.writes[before:]]
+    assert len(frames) == 1 and frames[0].kind == Kind.STATUS
+
+
+@pytest.mark.parametrize("change", ["wrong-clock", "changed-routing", "cancel"])
+def test_later_retry_still_rejects_changed_clock_routing_or_cancellation(shared, change):
+    device, env, leases, connector = connection(shared)
+    connector.pause = lambda seconds: advance_firmware(device, seconds)
+    port = connector.open()
+    device.clock.now += 3
+    before, calls = len(device.writes), []
+    cancelled = [False]
+    connector.cancelled = lambda: cancelled[0]
+
+    def clock(remaining):
+        calls.append(remaining)
+        if len(calls) <= 3:
+            advance_firmware(device, remaining)
+            raise subprocess.TimeoutExpired("clock-query", remaining)
+        if change == "wrong-clock":
+            raise ValueError("Wrong core clock")
+        if change == "changed-routing":
+            env.state = replace(env.state, powered=False)
+        else:
+            cancelled[0] = True
+
+    env.clock = clock
+    with pytest.raises((OSError, ValueError)):
+        port.read_node_record()
+    assert len(calls) == 4 and len(device.writes) == before
+    assert port.closed and env.closed and leases.owner is None
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_clock_retries_obey_outer_deadline_and_fixed_attempt_bound(frozen):
+    current, queries, pauses = [100.0], [], []
+
+    def clock(remaining):
+        queries.append(remaining)
+        if not frozen:
+            current[0] += remaining
+        raise subprocess.TimeoutExpired("clock-query", remaining)
+
+    def pause(seconds):
+        pauses.append(seconds)
+        if not frozen:
+            current[0] += seconds
+
+    with pytest.raises(ClockCheckTimeout):
+        scout_managed._check_clock(SimpleNamespace(clock=clock), lambda: 100.3 - current[0],
+                                   lambda: False, pause, lambda: current[0])
+    assert len(queries) == (6 if frozen else 1)
+    assert all(0 < timeout <= .3 for timeout in queries)
+    assert all(0 < seconds <= .25 for seconds in pauses)
+    assert current[0] == pytest.approx(100.0 if frozen else 100.3)
+
+
+@pytest.mark.parametrize("cancel_after", [1, 4])
+def test_cancel_during_retry_backoff_prevents_another_clock_query(cancel_after):
+    current, queries, pauses = [100.0], [], []
+
+    def clock(remaining):
+        queries.append(remaining)
+        current[0] += remaining
+        raise subprocess.TimeoutExpired("clock-query", remaining)
+
+    def pause(seconds):
+        pauses.append(seconds)
+        current[0] += seconds
+
+    with pytest.raises(TransportError, match="cancelled"):
+        scout_managed._check_clock(SimpleNamespace(clock=clock), lambda: .4,
+                                   lambda: len(pauses) >= cancel_after, pause, lambda: current[0])
+    assert len(queries) == len(pauses) == cancel_after
+    assert all(0 < seconds <= .25 for seconds in pauses)
+
+
+def test_clock_retry_before_record_ack_keeps_original_observation_time(shared):
+    device, env, leases, connector = connection(shared)
+    connector.pause = lambda seconds: advance_firmware(device, seconds)
+    port = connector.open()
+    received = port.received
+    line = native(b"W,6,14,A4:2B:B0:11:22:33,-55,36,5180,3,4,4,1c,54657374", b"@")
+    assert device.enqueue(line, uncertainty_ms=20)
+    guard, queries, held = port.client.io.before_transaction, [], []
+
+    def slow_clock(remaining):
+        queries.append(remaining)
+        if len(queries) <= 4:
+            advance_firmware(device, remaining)
+            raise subprocess.TimeoutExpired("clock-query", remaining)
+
+    def ack_guard():
+        if not held and port.client.io._kind == "ACK":
+            advance_firmware(device, 2.1)
+            held.append(True)
+            env.clock = slow_clock
+        guard()
+
+    port.client.io.before_transaction = ack_guard
+    adjusted, metadata = port.read_node_record()
+    assert held and len(queries) == 5 and adjusted.startswith(b"@W,")
+    assert metadata["observation_age_lower_ms"] > 4200
+    assert metadata["observation_age_upper_ms"] >= metadata["observation_age_lower_ms"]
+    assert metadata["observation_age_at_monotonic"] == device.clock()
+    assert port.received == received + 1 and port.rejected == 0 and not port.closed
+    assert device.lib.qm_sp2_queued() == 0 and leases.mark is None
+    port.close()
 
 
 @pytest.mark.parametrize("change", ["wrong-clock", "changed-routing", "cancel"])

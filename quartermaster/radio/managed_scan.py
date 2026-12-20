@@ -23,6 +23,7 @@ if __name__ == "__main__":
 
 from quartermaster.radio import autoconnect as ac
 from quartermaster.radio import helper_client
+from quartermaster.system.scan_status import FAILURE_PHASES, checked_failure
 
 FEATURE = "exclusive_scan_v1"
 SELECTED_FEATURE = "selected_scan_v1"
@@ -31,6 +32,36 @@ MAX_REPLY = 8 * 1024 * 1024
 MAX_REQUEST = 8192
 RPC_TIMEOUT = 50.0
 PHY = re.compile(r"phy[0-9]+\Z")
+
+
+def failure_record(exc, phase):
+    """Keep a bounded diagnostic, never raw helper output or device identity."""
+    message = str(exc)[:256].lower()
+    if isinstance(exc, TimeoutError) or "timed out" in message or "timeout" in message:
+        category = "timeout"
+    elif getattr(exc, "errno", None) in (16,) or "(-16)" in message or "device or resource busy" in message:
+        category = "busy"
+    elif getattr(exc, "errno", None) in (105,) or "(-105)" in message or "no buffer space" in message:
+        category = "buffers"
+    elif isinstance(exc, PermissionError) or "permission denied" in message or "(-1)" in message:
+        category = "permission"
+    elif "identity" in message or "adapter changed" in message:
+        category = "identity"
+    elif "automatic connection protection" in message:
+        category = "guard"
+    elif "in use" in message or "ownership changed" in message:
+        category = "connection"
+    elif isinstance(exc, (ac.Unavailable, ac.BusGone)):
+        category = "network-manager"
+    elif isinstance(exc, helper_client.HelperError) or "helper" in message:
+        category = "helper"
+    elif isinstance(exc, ValueError):
+        category = "invalid"
+    elif isinstance(exc, OSError):
+        category = "io"
+    else:
+        category = "unknown"
+    return {"phase": phase if phase in FAILURE_PHASES else "request", "category": category}
 
 
 class Pending(RuntimeError):
@@ -47,6 +78,7 @@ class Lease:
         self.system, self.journal, self.connect, self.sleep = system, journal, connect, sleep
         self.client = None
         self.row = None
+        self.phase = "preflight"
         rows = journal.read()
         if len(rows) > 1 or any(not self.valid(row) for row in rows):
             raise Pending("USB scan recovery state is invalid")
@@ -91,6 +123,7 @@ class Lease:
 
     def recover(self, recording=False):
         """Restore a previous lease before another one is allowed to start."""
+        self.phase = "restore"
         if self.row is None:
             return True
         row, iface = self.row, self.row["iface"]
@@ -150,6 +183,7 @@ class Lease:
 
     def open(self, iface, *, expected_phy=None, expected_ifindex=None):
         self.recover(recording=True)
+        self.phase = "preflight"
         if not isinstance(iface, str) or not ac.NAME.fullmatch(iface):
             raise Declined("Invalid USB scan adapter")
         if (not isinstance(expected_phy, str) or not PHY.fullmatch(expected_phy) or
@@ -179,6 +213,7 @@ class Lease:
                 self.system.routed(iface)):
             self._clear()
             raise Declined("Adapter is in use; scanning all bands")
+        self.phase = "ownership"
         self.system.set_managed(owner, path, False, bus_id)
         # NM deactivation is asynchronous. Do not start iw during that transition.
         for _ in range(20):
@@ -196,6 +231,7 @@ class Lease:
         # must be drained even if no exclusive_scan was ever requested.
         self.journal.write([dict(row, start_sent=True)])
         row["start_sent"] = True
+        self.phase = "reserve"
         result = self.client.request("exclusive_start", timeout=RPC_TIMEOUT, iface=iface,
                                      expected_phy=expected_phy, expected_ifindex=expected_ifindex)
         if result.get("settled") is not True:
@@ -204,6 +240,7 @@ class Lease:
         return {"state": "ready"}
 
     def scan(self, freqs):
+        self.phase = "scan"
         if self.row is None:
             raise Declined("USB scan lease ended")
         row, iface = self.row, self.row["iface"]
@@ -254,6 +291,7 @@ def serve(sock, lease):
             request = _receive(sock, MAX_REQUEST)
             command = None
             try:
+                lease.phase = "request"
                 if not isinstance(request, dict):
                     raise ValueError("Invalid USB scan request")
                 command = request.get("cmd")
@@ -274,15 +312,16 @@ def serve(sock, lease):
                 else:
                     raise ValueError("Invalid USB scan request")
                 _send(sock, result)
-            except (Declined, Pending, ac.Unavailable, ac.BusGone, helper_client.HelperError, OSError, ValueError):
+            except (Declined, Pending, ac.Unavailable, ac.BusGone, helper_client.HelperError, OSError, ValueError) as exc:
+                failure = failure_record(exc, getattr(lease, "phase", "request"))
                 if command != "close":
                     cleanup_recording = True
                 try:
                     lease.close(recording=cleanup_recording)
                 except Exception:
-                    _send(sock, {"state": "pending"})
+                    _send(sock, {"state": "pending", "failure": failure})
                 else:
-                    _send(sock, {"state": "fallback"})
+                    _send(sock, {"state": "fallback", "failure": failure})
                 return
     except (EOFError, OSError, ValueError):
         pass
@@ -311,9 +350,9 @@ def worker(fd, key=None):
         journal, system = ac.Journal(directory), ac.System()
         lease = Lease(system, journal, feature=SELECTED_FEATURE) if key is not None else Lease(system, journal)
         serve(sock, lease)
-    except (OSError, ValueError, Pending, ac.Unavailable, ac.BusGone):
+    except (OSError, ValueError, Pending, ac.Unavailable, ac.BusGone) as exc:
         try:
-            _send(sock, {"state": "pending"})
+            _send(sock, {"state": "pending", "failure": failure_record(exc, "preflight")})
         except OSError:
             pass
     finally:
@@ -335,6 +374,8 @@ class Proxy:
         self.iface, self.sock, self.process = iface, None, None
         self.expected_phy, self.expected_ifindex = expected_phy, expected_ifindex
         self.state = "new"
+        self.last_failure = {}
+        self.purpose = "selected"
         self.lock = threading.Lock()
         self._waiting_process = None
 
@@ -344,22 +385,34 @@ class Proxy:
         try:
             _send(self.sock, value)
             result = _receive(self.sock, MAX_REPLY)
-        except (OSError, EOFError, ValueError):
+        except (OSError, EOFError, ValueError) as exc:
+            self.last_failure = failure_record(exc, "transport")
             self.state = "pending"
             self._disconnect()
             raise Pending("USB scan ownership restoration pending") from None
         if not isinstance(result, dict):
+            self.last_failure = {"phase": "transport", "category": "invalid"}
             self.state = "pending"
             raise Pending("Invalid USB scan ownership reply")
         state = result.get("state")
+        failure = checked_failure(result.get("failure"))
+        if failure:
+            self.last_failure = failure
         if state in ("pending", "fallback", "restored", "ready"):
             self.state = state
         if state == "pending":
             raise Pending("USB scan ownership restoration pending")
         if state == "fallback":
+            if self.journal_key is not None and self.last_failure:
+                raise Declined(self.failure_message())
             raise Declined("Selected-band scan unavailable; waiting for recovery" if self.journal_key is not None else
                            "Automatic band split unavailable; scanning all bands")
         return result
+
+    def failure_message(self):
+        failure = checked_failure(self.last_failure) or {"phase": "request", "category": "unknown"}
+        label = "Popular-channel scan failed (%s; %s)" if self.purpose == "popular" else "Selected-band scan failed (%s; %s)"
+        return label % (failure["phase"], failure["category"])
 
     def open(self, *, cancelled=lambda: False):
         with self.lock:
@@ -431,7 +484,7 @@ class Proxy:
             try:
                 return self._call({"cmd": "scan", "freqs": args["freqs"]})
             except (Pending, Declined) as exc:
-                raise helper_client.HelperError(str(exc)) from None
+                raise helper_client.HelperError(self.failure_message() if self.last_failure else str(exc)) from None
 
     def _disconnect(self):
         if self.sock is not None:

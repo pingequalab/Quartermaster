@@ -42,3 +42,21 @@ def test_old_report_and_bad_optional_policy_keep_core_results(tmp_path):
     for optional in ({}, {"channel_priority": {"state": []}}, {"channel_priority": "private"}):
         performance.write(performance.path_for(log), dict(schema=1, rows=12, complete=True, **optional))
         assert performance.read(log) == {"schema": 1, "rows": 12, "complete": True}
+
+
+def test_priority_failure_survives_save_without_raw_exception_or_identity(tmp_path):
+    status = {"state": "failed", "failure_phase": "scan", "failure_category": "buffers",
+              "reason": "private-error", "interface": "private-radio", "radio_id": "private-id"}
+    kept = performance.channel_priority_snapshot(status)
+    assert kept == {"state": "failed", "failure_phase": "scan", "failure_category": "buffers"}
+    log = tmp_path / "recording.wigle.csv"
+    performance.write(performance.path_for(log), {"schema": 1, "channel_priority": kept})
+    assert performance.read(log)["channel_priority"] == kept
+    assert "private" not in performance.path_for(log).read_text()
+
+
+@pytest.mark.parametrize("phase,category", [("scan", "private-error"), ("private-phase", "timeout"),
+                                           ([], "timeout"), ("scan", {}), (None, "timeout")])
+def test_priority_failure_rejects_unrecognized_or_malformed_values(phase, category):
+    assert performance.channel_priority_snapshot({"state": "failed", "failure_phase": phase,
+                                                 "failure_category": category}) == {"state": "failed"}

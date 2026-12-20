@@ -20,6 +20,8 @@ def split(adapters):
 class Selection(scan_roles.Roles):
     """One scanner owns acquisition/retry at sweep boundaries; cleanup is asynchronous."""
 
+    purpose = "selected"
+
     def __init__(self, adapter, *, connect=helper_client.connect, proxy=managed_scan.Proxy,
                  clock=time.monotonic, held=lambda _: False):
         super().__init__([adapter], connect=connect, proxy=proxy, clock=clock, held=held)
@@ -28,6 +30,11 @@ class Selection(scan_roles.Roles):
         self.attempts, self.next_attempt = 0, 0.0
         self.error = ""
         self.invalid = False
+        self.failure = {}
+
+    def _remember_failure(self, exc, phase):
+        self.failure = (managed_scan.checked_failure(getattr(self.proxy, "last_failure", None)) or
+                        managed_scan.failure_record(exc, phase))
 
     def _ordinary_full(self, requested, capabilities):
         return requested == capabilities
@@ -114,9 +121,11 @@ class Selection(scan_roles.Roles):
                     self.proxy = self.proxy_class(adapter["interface"], expected_phy=proposal["phy"],
                                                   expected_ifindex=proposal["ifindex"],
                                                   journal_key=adapter["radio_id"].removeprefix("wifi:"))
+                    self.proxy.purpose = self.purpose
                 self.proxy.open(cancelled=lambda: self.closed or halt.is_set())
             except (OSError, ValueError, ScanUnavailable, helper_client.HelperError,
                     managed_scan.Pending, managed_scan.Declined) as exc:
+                self._remember_failure(exc, "preflight")
                 self.error = str(exc) if isinstance(exc, ScanUnavailable) else "Selected bands unavailable; stop and retry"
                 if self.proxy is not None:
                     self._restore(self.proxy)
@@ -133,11 +142,13 @@ class Selection(scan_roles.Roles):
         if adapter.get("scan_policy") == "selected-bands":
             self.attempts = 0
             self.error = ""
+            self.failure = {}
 
     def failed(self, adapter, exc):
         if adapter.get("scan_policy") == "selected-all":
             self.reason, self.error = "pending", "Selected-band scan failed"
         if self.proxy is not None and adapter.get("scan_policy") == "selected-bands":
+            self._remember_failure(exc, "scan")
             self.error = "Selected-band scan failed; waiting to retry"
             self.next_attempt = self.clock() + 5.0
             self._restore(self.proxy)
@@ -147,6 +158,7 @@ class Selection(scan_roles.Roles):
         ready = self.reason == "selected" and self.proxy is not None and self.proxy.state == "ready"
         full = self.reason == "selected-all"
         return {"interface": self.adapter["interface"], "requested": list(self.requested),
+                "failure_phase": self.failure.get("phase", ""), "failure_category": self.failure.get("category", ""),
                 "bands": list(self.requested) if not self.closed and (ready or full) and not self.error else [],
                 "state": ("stopped" if self.proxy is None or self.reason == "restored" else "pending") if self.closed
                          else "failed" if self.invalid or (self.error and self.attempts >= 3) else
@@ -173,6 +185,9 @@ class _NoPriorityHistory(Exception):
 class PopularSelection(Selection):
     """Use the same owned transport, with full coverage between priority requests."""
 
+    purpose = "popular"
+    GUARD_WAIT = 15.0
+
     def __init__(self, adapter, **options):
         super().__init__(adapter, **options)
         self.original = adapter["priority_original"]
@@ -181,6 +196,17 @@ class PopularSelection(Selection):
         self.fallback_reason = "no-history"
         self.schedule = None
         self.phase = ""
+        self.guard_started = None
+        self.priority_failed = False
+
+    def _original_auto(self, adapter, halt):
+        if self.closed or halt.is_set():
+            raise managed_scan.Pending("Wi-Fi scans are stopping")
+        if adapter.get("scan_error"):
+            self._invalid(adapter["scan_error"])
+        if any(adapter.get(k) != self.original.get(k) for k in ("radio_id", "interface", "phy")):
+            self._invalid("Adapter changed; restart scanning to apply selected bands")
+        return self.original
 
     def _ordinary_full(self, requested, capabilities):
         return not self.priority_enabled and super()._ordinary_full(requested, capabilities)
@@ -202,24 +228,48 @@ class PopularSelection(Selection):
         self.phase = ""
         self.error = ""
         if "scan_selection" not in self.original:
-            if any(adapter.get(k) != self.original.get(k) for k in ("radio_id", "interface", "phy")):
-                self._invalid("Adapter changed; restart scanning to apply selected bands")
             self.reason = "ordinary"
-            return self.original
+            return self._original_auto(adapter, halt)
         return super().prepare(adapter, halt)
 
     def prepare(self, adapter, halt):
         if self.closed or halt.is_set():
             raise managed_scan.Pending("Wi-Fi scans are stopping")
         permitted = (self.assignment or {}).get("freqs", adapter.get("freqs") or ())
-        if self.priority_enabled and self.attempts >= 3 and "scan_selection" not in self.original:
+        if self.priority_enabled and self.priority_failed and "scan_selection" not in self.original:
             self.fallback_reason = "failed"
             return self._ordinary(adapter, halt)
         if not self.priority_enabled or not self.profile.usable(permitted):
             return self._ordinary(adapter, halt)
+        if self.proxy is None and "scan_selection" not in self.original and (self.guard_started is not None or
+                                                                             not self.held(adapter["interface"])):
+            # The optional policy has not acquired anything. Keep the normal
+            # backend working while the asynchronous connection guard settles.
+            # Do not wait indefinitely or later surprise the same drive with a
+            # fresh ownership change after a long guard failure.
+            if self.guard_started is None:
+                self.guard_started = self.clock()
+            if self.clock() - self.guard_started >= self.GUARD_WAIT:
+                self.priority_failed, self.fallback_reason = True, "failed"
+                self.failure = {"phase": "preflight", "category": "guard"}
+                return self._ordinary(adapter, halt)
+            if not self.held(adapter["interface"]):
+                self.reason, self.phase = "waiting-for-reservation", ""
+                return self._original_auto(adapter, halt)
         try:
             prepared = super().prepare(adapter, halt)
         except _NoPriorityHistory:
+            return self._ordinary(adapter, halt)
+        except (ScanUnavailable, managed_scan.Pending) as exc:
+            if self.closed or halt.is_set():
+                raise
+            if "scan_selection" in self.original:
+                raise
+            if not self.failure:
+                self._remember_failure(exc, "preflight")
+            self.priority_failed, self.fallback_reason = True, "failed"
+            # An acquisition may have sent an ownership write even if no ready
+            # reply arrived. _ordinary confirms restoration before fallback.
             return self._ordinary(adapter, halt)
         if self.schedule is None:
             self.schedule = channel_priority.Scheduler(prepared["scan_freqs"], self.profile, clock=self.clock)
@@ -239,6 +289,13 @@ class PopularSelection(Selection):
     def failed(self, adapter, exc):
         if adapter.get("scan_policy") in ("popular-full", "popular-priority"):
             super().failed(dict(adapter, scan_policy="selected-bands"), exc)
+            self.error = "Popular-channel scan failed (%s; %s)" % (
+                self.failure.get("phase", "scan"), self.failure.get("category", "unknown"))
+            if "scan_selection" not in self.original:
+                # One failed owned sweep is enough to retire this optional
+                # policy for the drive. Never flap ownership or move it to a
+                # different USB radio to hide the failure.
+                self.priority_failed, self.fallback_reason = True, "failed"
         else:
             super().failed(adapter, exc)
 
@@ -253,6 +310,11 @@ class PopularSelection(Selection):
             status.update(state=self.fallback_reason, phase="",
                           reason="Popular channels unavailable; ordinary scans restored" if self.fallback_reason == "failed"
                           else "No usable history; original scanning restored")
+        elif self.reason == "waiting-for-reservation" and not self.closed:
+            status.update(state="pending", phase="", reason="Preparing popular channels; ordinary scans continue")
+        elif self.priority_failed and not self.closed:
+            status.update(state="pending" if self.proxy is not None and self.proxy.state not in ("fallback", "restored")
+                          else "failed", reason=self.error)
         return status
 
 
@@ -351,12 +413,20 @@ class Popular:
                 if any(a.get(k) and a.get(k) == self.chosen.get(k) for k in ("interface", "phy", "radio_id"))
                 else a for a in adapters]
 
+    def _failed_auto(self):
+        return (self.plan is not None and self.plan.priority_failed and
+                "scan_selection" not in self.plan.original)
+
     def attach(self, adapters):
         with self.lock:
             if self.closed or self.history is None:
                 return adapters
             if self.retired:
                 return self._retire(adapters, self.state, self.reason)
+            if self._failed_auto():
+                return self._retire(adapters, "failed", "Popular channels unavailable; ordinary scans restored")
+            if self.plan is not None and self.plan.closed:
+                return self._retire(adapters, "no-adapter", "Selected priority adapter is unavailable")
             profile = self.chosen_profile if self.chosen is not None else self.history.snapshot()
             if profile is None:
                 self.state = "pending" if self.history.status()["state"] in ("new", "building") else "no-history"
@@ -389,8 +459,21 @@ class Popular:
 
     def observe(self, adapters):
         with self.lock:
+            if self._failed_auto():
+                self.retired, self.state = True, "failed"
+                self.reason = "Popular channels unavailable; ordinary scans restored"
+            elif self.plan is not None and self.plan.closed:
+                self.retired, self.state = True, "no-adapter"
+                self.reason = "Selected priority adapter is unavailable"
             for adapter in adapters:
                 if adapter.get("channel_priority") == "popular" and isinstance(adapter.get("scan_plan"), PopularSelection):
+                    if self.retired:
+                        # Failure can arrive between attach and this callback.
+                        # Never replace its session latch with a newly created
+                        # same-key plan after rapid USB re-enumeration.
+                        if adapter["scan_plan"] is not self.plan:
+                            adapter["scan_plan"].close()
+                        continue
                     self.plan = adapter["scan_plan"]
 
     @property
@@ -406,6 +489,8 @@ class Popular:
                 out.update(state=self.state, reason=self.reason)
                 if self.plan is not None and self.plan.proxy is not None and self.plan.proxy.state not in ("fallback", "restored"):
                     out["state"] = "pending"
+                    if self._failed_auto():
+                        out["reason"] = "Popular channels unavailable; cleanup pending"
             if self.closed:
                 out["state"] = "pending" if self.plan is not None and self.plan.status["state"] == "pending" else "stopped"
             return out

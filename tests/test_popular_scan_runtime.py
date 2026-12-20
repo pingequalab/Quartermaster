@@ -405,17 +405,209 @@ def test_changed_identity_or_capability_waits_for_restore_before_any_ordinary_sc
     subject.close()
 
 
-def test_three_consecutive_priority_failures_restore_original_auto_with_visible_reason():
+def test_first_priority_failure_restores_original_auto_for_the_rest_of_the_drive():
     now = [0.0]
     plan, adapter, halt = plan_for(clock=lambda: now[0])
-    for tick in (0, 5, 10):
+    prepared = plan.prepare(adapter, halt)
+    proxy = plan.proxy
+    plan.failed(prepared, helper_client.HelperError('device busy (-16)'))
+    for tick in (1, 5, 60, 3600):
         now[0] = tick
-        prepared = plan.prepare(adapter, halt)
-        plan.failed(prepared, RuntimeError('device busy'))
-    restored = plan.prepare(adapter, halt)
-    assert restored is adapter['priority_original']
+        assert plan.prepare(adapter, halt) is adapter['priority_original']
+        plan.succeeded(adapter['priority_original'])
     assert plan.proxy is None and plan.status['state'] == 'failed'
     assert 'ordinary scans restored' in plan.status['reason']
+    assert plan.status['failure_phase'] == 'scan' and plan.status['failure_category'] == 'busy'
+    assert proxy.calls.count('open') == 1 and plan.attempts == 1
+
+
+@pytest.mark.parametrize('hotplug', ['removed', 'same-key', 'new-phy', 'replacement'])
+def test_coordinator_latches_failure_across_hotplug_and_never_chooses_other_usb(tmp_path, hotplug):
+    subject = controller(tmp_path)
+    plans = selected_scan.Selections(held=lambda _: True, connect=lambda: (SelectedHelper(), '', ''), proxy=Proxy)
+    attached = plans.attach(settle(subject, [INTERNAL, USB, OTHER]))
+    subject.observe(attached)
+    plan = attached[1]['scan_plan']
+    prepared = plan.prepare(attached[1], threading.Event())
+    proxy = plan.proxy
+    plan.failed(prepared, helper_client.HelperError('device busy (-16)'))
+    plan.close()  # The retiring scanner releases its plan during USB removal.
+    if hotplug == 'removed':
+        changed = [INTERNAL, OTHER]
+    elif hotplug == 'new-phy':
+        changed = [INTERNAL, dict(USB, phy='phy9'), OTHER]
+    elif hotplug == 'replacement':
+        changed = [INTERNAL, dict(USB, radio_id='wifi:' + 'd' * 32), OTHER]
+    else:
+        changed = [INTERNAL, dict(USB), OTHER]
+    for inventory in (changed, [INTERNAL, USB, OTHER], [INTERNAL, OTHER]):
+        decorated = subject.attach(inventory)
+        refreshed = plans.attach(decorated)
+        subject.observe(refreshed)
+        assert refreshed == inventory
+        assert all('channel_priority' not in item and 'scan_plan' not in item for item in refreshed)
+    assert subject.retired and subject.plan is plan
+    assert subject.status['state'] == 'failed' and subject.status['failure_category'] == 'busy'
+    assert proxy.calls.count('open') == 1 and len(plans.plans) == 1
+    plans.close()
+    subject.close()
+
+
+@pytest.mark.parametrize('failure_known', [True, False])
+def test_late_closed_plan_cannot_be_replaced_between_coordinator_callbacks(tmp_path, failure_known):
+    subject = controller(tmp_path)
+    plans = selected_scan.Selections(held=lambda _: True, connect=lambda: (SelectedHelper(), '', ''), proxy=Proxy)
+    attached = plans.attach(settle(subject, [INTERNAL, USB, OTHER]))
+    subject.observe(attached)
+    prior = attached[1]['scan_plan']
+    prepared = prior.prepare(attached[1], threading.Event())
+    # A hotplug can occur after coordinator decoration but before selection
+    # attachment. The previous worker may also report its failure after close.
+    decorated = subject.attach([INTERNAL, USB, OTHER])
+    if failure_known:
+        prior.failed(prepared, TimeoutError())
+    prior.close()
+    if prior.cleanup is not None:
+        prior.cleanup.join(2)
+    refreshed = plans.attach(decorated)
+    replacement = refreshed[1]['scan_plan']
+    assert replacement is not prior and replacement.proxy is None
+    subject.observe(refreshed)
+    assert subject.retired and subject.plan is prior and replacement.closed
+    with pytest.raises(managed_scan.Pending, match='stopping'):
+        replacement.prepare(refreshed[1], threading.Event())
+    assert subject.attach([INTERNAL, USB, OTHER]) == [INTERNAL, USB, OTHER]
+    assert replacement.proxy is None and prior.proxy.calls.count('open') == 1
+    plans.close()
+    subject.close()
+
+
+def test_failure_retirement_keeps_same_key_shielded_until_cleanup_is_confirmed(tmp_path):
+    subject = controller(tmp_path)
+    plans = selected_scan.Selections(held=lambda _: True, connect=lambda: (SelectedHelper(), '', ''), proxy=Proxy)
+    attached = plans.attach(settle(subject, [INTERNAL, USB, OTHER]))
+    subject.observe(attached)
+    prior = attached[1]['scan_plan']
+    prepared = prior.prepare(attached[1], threading.Event())
+    prior.proxy.recovery_ok = False
+    prior.failed(prepared, TimeoutError())
+    refreshed = plans.attach(subject.attach([INTERNAL, USB, OTHER]))
+    subject.observe(refreshed)
+    assert refreshed[1]['priority_retiring'] and refreshed[1]['scan_plan'] is prior
+    assert refreshed[0] is INTERNAL and refreshed[2] is OTHER
+    assert subject.status['state'] == 'pending'
+    assert 'restored' not in subject.status['reason']
+    prior.proxy.recovery_ok = True
+    prior.cleanup.join(2)
+    assert prior.proxy.state == 'restored'
+    assert subject.attach([INTERNAL, USB, OTHER]) == [INTERNAL, USB, OTHER]
+    assert subject.status['state'] == 'failed'
+    assert subject.status['reason'] == 'Popular channels unavailable; ordinary scans restored'
+    assert prior.proxy.calls.count('open') == 1
+    plans.close()
+    subject.close()
+
+
+def test_priority_failure_after_successes_still_retires_owned_policy():
+    plan, adapter, halt = plan_for()
+    full = plan.prepare(adapter, halt)
+    plan.succeeded(full)
+    priority_scan = plan.prepare(adapter, halt)
+    proxy = plan.proxy
+    assert plan.attempts == 0
+    plan.failed(priority_scan, TimeoutError('timed out'))
+    assert plan.prepare(adapter, halt) is adapter['priority_original']
+    assert plan.status['full_sweeps'] == 1 and plan.status['priority_sweeps'] == 0
+    assert plan.status['failure_category'] == 'timeout'
+    assert proxy.calls.count('open') == 1
+
+
+def test_failed_priority_never_falls_back_while_cleanup_is_pending():
+    now = [0.0]
+    plan, adapter, halt = plan_for(clock=lambda: now[0])
+    prepared = plan.prepare(adapter, halt)
+    proxy = plan.proxy
+    proxy.recovery_ok = False
+    plan.failed(prepared, helper_client.HelperError('no buffer space available (-105)'))
+    for tick in (0, 1, 2, 5):
+        now[0] = tick
+        with pytest.raises(managed_scan.Pending):
+            plan.prepare(adapter, halt)
+        assert plan.status['state'] == 'pending'
+    assert proxy.calls.count('open') == 1
+    proxy.recovery_ok = True
+    now[0] = 10
+    assert plan.prepare(adapter, halt) is adapter['priority_original']
+    assert plan.status['failure_category'] == 'buffers'
+
+
+def test_popular_guard_wait_keeps_auto_scanning_then_starts_one_full_sweep():
+    now, held = [0.0], [False]
+    plan, adapter, halt = plan_for(clock=lambda: now[0], held=lambda _: held[0])
+    for tick in (0, 1, 5):
+        now[0] = tick
+        assert plan.prepare(adapter, halt) is adapter['priority_original']
+        assert plan.proxy is None and plan.attempts == 0
+        assert plan.status['state'] == 'pending'
+        assert plan.status['reason'] == 'Preparing popular channels; ordinary scans continue'
+    held[0], now[0] = True, 6.0
+    prepared = plan.prepare(adapter, halt)
+    assert prepared['scan_policy'] == 'popular-full'
+    assert plan.proxy.calls == ['open']
+
+
+def test_popular_guard_wait_expires_without_ownership_even_if_guard_arrives_late():
+    now, held = [0.0], [False]
+    plan, adapter, halt = plan_for(clock=lambda: now[0], held=lambda _: held[0],
+                                  proxy=lambda *a, **k: pytest.fail('expired guard must not acquire'))
+    assert plan.prepare(adapter, halt) is adapter['priority_original']
+    held[0], now[0] = True, plan.GUARD_WAIT
+    for tick in (plan.GUARD_WAIT, 3600):
+        now[0] = tick
+        assert plan.prepare(adapter, halt) is adapter['priority_original']
+    assert plan.status['failure_category'] == 'guard' and plan.status['state'] == 'failed'
+    assert plan.proxy is None and plan.attempts == 0
+
+
+def test_popular_guard_wait_does_not_widen_explicit_subset():
+    plan, adapter, halt = plan_for(priority(bands=['5', '6']), held=lambda _: False)
+    with pytest.raises(wifi.ScanUnavailable, match='automatic connection protection'):
+        plan.prepare(adapter, halt)
+    assert plan.proxy is None and plan.priority_enabled
+
+
+@pytest.mark.parametrize('restored', [True, False])
+def test_failed_popular_acquisition_falls_back_only_after_confirmed_cleanup(restored):
+    class Failed(Proxy):
+        def open(self, **kwargs):
+            self.calls.append('open')
+            self.state = 'fallback' if restored else 'pending'
+            self.recovery_ok = restored
+            self.last_failure = {'phase': 'reserve', 'category': 'busy'}
+            raise managed_scan.Declined('owned helper failed')
+    plan, adapter, halt = plan_for(proxy=Failed)
+    if restored:
+        assert plan.prepare(adapter, halt) is adapter['priority_original']
+        assert plan.status['state'] == 'failed'
+    else:
+        with pytest.raises(managed_scan.Pending):
+            plan.prepare(adapter, halt)
+        assert plan.status['state'] == 'pending'
+    assert plan.status['failure_phase'] == 'reserve' and plan.status['failure_category'] == 'busy'
+
+
+def test_stop_during_popular_failure_cleanup_cannot_start_ordinary_scan():
+    plan, adapter, halt = plan_for()
+    prepared = plan.prepare(adapter, halt)
+    proxy = plan.proxy
+    plan.failed(prepared, TimeoutError())
+    close = proxy.close
+    def stopped(**kwargs):
+        halt.set()
+        return close(**kwargs)
+    proxy.close = stopped
+    with pytest.raises(managed_scan.Pending, match='stopping'):
+        plan.prepare(adapter, halt)
 
 
 def test_explicit_subset_does_not_widen_after_three_priority_failures():

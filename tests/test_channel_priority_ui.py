@@ -8,6 +8,17 @@ import pytest
 from quartermaster.system import config, diagnostics, performance
 from quartermaster.ui import screens
 from quartermaster.ui.channel_priority import full_age, hardware_detail, phase_words, state_words
+
+
+def test_priority_failure_detail_reports_bounded_stage_and_safe_auto_fallback():
+    status = {"failure_phase": "scan", "failure_category": "buffers"}
+    assert hardware_detail(status) == "Failure: scan / buffers"
+    status["reason"] = "Popular channels unavailable; ordinary scans restored"
+    assert hardware_detail(status) == "Auto restored: scan / buffers"
+    assert hardware_detail({"reason": "Preparing popular channels; ordinary scans continue"}) == \
+        "Preparing; ordinary scans continue"
+    assert hardware_detail({"failure_phase": "private", "failure_category": "private"}) == \
+        "0 learned; full Waiting"
 from quartermaster.ui.screens.performance import Diagnostics, drive_rows
 from quartermaster.ui.screens.settings import Settings
 from tests.fakes import Hardware

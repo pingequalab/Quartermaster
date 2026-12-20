@@ -51,11 +51,24 @@ Quartermaster keeps the existing ordinary scan path. It does not take ownership 
 an equivalent sweep. A helper or ownership failure is shown as unavailable; a failed attempt is not displayed
 as a successful priority sweep.
 
-After repeated helper failures, an adapter originally on Auto can return to ordinary scans only after
-its owned state has been restored successfully. The priority status remains unavailable for that session.
-An explicit band subset is never widened as recovery. If the adapter is removed or its identity or
-capabilities change, priority is retired for the session; it does not silently move to another USB radio.
-An uncertain cleanup holds only the affected scanner until restoration is confirmed.
+Before acquiring an adapter originally on Auto, Quartermaster lets ordinary scans continue while USB
+automatic connection protection prepares. Preparation has a 15-second window from the first check; it does
+not block an ordinary sweep already running. Once that window expires, popular mode is disabled for the
+rest of that Wardrive or Recon session, even if protection becomes ready later. This is a setup
+limit, separate from the full-sweep scheduling threshold and the unchanged driver scan timeout.
+
+The first ownership-acquisition or owned-scan failure on an adapter originally on Auto disables popular
+mode for the rest of that session. Ordinary scans resume only after the owned state has been restored
+successfully. Quartermaster does not repeatedly take the radio away from NetworkManager to retry the
+experiment. The status remains unavailable and records why the experiment stopped; saved settings do not
+change. A new session can try the requested popular mode again, or select Auto before starting to leave
+the experiment off.
+
+An explicit band subset is never widened as recovery. Its existing bounded acquisition/recovery policy
+continues to apply, and an unavailable subset reports the failure. If the priority adapter is removed or
+its identity or capabilities change, priority is retired for the session. Replugging it, including rapid
+re-enumeration, does not restart popular mode or move it to another USB radio. Uncertain cleanup holds
+only the affected scanner until restoration is confirmed.
 
 ## Where the channel history comes from
 
@@ -89,6 +102,19 @@ succeeds, the age is **Waiting**. **Settings > Diagnostics** and a saved log's *
 the policy state, learned count, full-sweep age, completed full/priority sweep totals and priority passes since
 the most recent full sweep. A saved report describes the final sampled state, not a complete channel trace.
 Exported reports omit the selected interface and the learned frequency list.
+
+When a failure is available, the card shows its stage and category instead of the learned-channel count.
+**Auto restored** means ownership cleanup has been confirmed and ordinary scanning resumed. **Failure**
+with **Waiting** does not claim restoration: the affected scanner is still waiting for cleanup. A startup
+message saying **Preparing; ordinary scans continue** means no popular-mode ownership has been acquired.
+
+Saved performance metadata and diagnostic exports retain only controlled stage/category codes, such as
+`reserve / busy`, `scan / buffers` or `preflight / guard`. Stages distinguish preflight checks,
+NetworkManager ownership transfer, helper reservation, scanning, restoration and worker communication.
+Categories distinguish reported timeouts, busy or buffer errors, identity or connection changes, protection
+or helper failures, NetworkManager errors, permission or I/O errors, invalid messages and unknown failures.
+These fields contain no raw driver output, network names, addresses or positions. They describe where the
+software reported a failure; they do not establish why a USB device physically disconnected or re-enumerated.
 
 ## Coverage and alerts
 

@@ -170,9 +170,12 @@ def compact(journal, path, names=None):
     One pass over the journal keeps where each row that may still be chosen starts, and a second reads only those.
     Both rows of a device carry the last name and capabilities known for it: names(type, mac, ssid, auth) gives the
     ones to write, or None to leave the device out. The log appears under its name only once it is whole and on
-    disk. A journal without rows writes nothing. Returns the number of rows written for each (type, mac).
+    disk. A valid header-only journal writes nothing. Invalid headers or observation content with no parseable
+    rows raise an error so the caller retains the original. Existing salvage of valid rows among damaged ones
+    is unchanged. Returns the number of rows written for each (type, mac).
     """
     found, header, offset, same = {}, [], 0, {}
+    unparsed = False
     with open(journal, "rb") as source:
         for seq, raw in enumerate(source):
             at, offset = offset, offset + len(raw)
@@ -182,6 +185,7 @@ def compact(journal, path, names=None):
                 continue
             row = _fields(line)
             if row is None:
+                unparsed = True
                 continue
             entry = found.get((row[13], row[0]))
             if entry is None:
@@ -189,8 +193,9 @@ def compact(journal, path, names=None):
             entry[0].add((int(row[6]), seq, at, same.setdefault(row[3], row[3]), None,
                           same.setdefault(row[10], row[10])))
             entry[1], entry[2] = row[1] or entry[1], row[2] or entry[2]
-    if len(header) < 2 or not header[0].startswith("WigleWifi-1.6,") or header[1] != ",".join(COLUMNS) + "\n":
-        return {}
+    if len(header) < 2 or not header[0].startswith("WigleWifi-1.6,") or \
+            header[1] != ",".join(COLUMNS) + "\n" or unparsed and not found:
+        raise OSError(errno.EINVAL, "Recording journal is invalid; original kept")
     kept, counts = [], {}
     for (kind, mac), (ends, ssid, auth) in found.items():
         if names:

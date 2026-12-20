@@ -10,6 +10,7 @@ import threading
 import time
 
 from quartermaster import __version__
+from quartermaster.system.scan_status import checked_failure
 
 MAX_RADIOS = 16
 MAX_BYTES = 64 * 1024
@@ -35,6 +36,9 @@ def channel_priority_snapshot(status):
         out["full_age_seconds"] = round(age, 1)
     if type(status.get("history_truncated")) is bool:
         out["history_truncated"] = status["history_truncated"]
+    failure = checked_failure({"phase": status.get("failure_phase"), "category": status.get("failure_category")})
+    if failure:
+        out["failure_phase"], out["failure_category"] = failure["phase"], failure["category"]
     return out
 
 

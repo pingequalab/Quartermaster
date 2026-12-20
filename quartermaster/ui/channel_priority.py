@@ -2,6 +2,7 @@
 
 import math
 
+from quartermaster.system.scan_status import checked_failure
 from quartermaster.system.language import message as ui_message
 
 
@@ -31,6 +32,13 @@ def full_age(state):
 
 
 def hardware_detail(state):
+    failure = checked_failure({"phase": state.get("failure_phase"), "category": state.get("failure_category")})
+    if failure:
+        if state.get("reason") == "Popular channels unavailable; ordinary scans restored":
+            return ui_message("Auto restored: %s / %s") % (failure["phase"], failure["category"])
+        return ui_message("Failure: %s / %s") % (failure["phase"], failure["category"])
+    if state.get("reason") == "Preparing popular channels; ordinary scans continue":
+        return ui_message("Preparing; ordinary scans continue")
     count = state.get("history_channels", 0)
     count = count if type(count) is int and 0 <= count <= 1_000_000 else 0
     return ui_message("%d learned; full %s") % (count, full_age(state))

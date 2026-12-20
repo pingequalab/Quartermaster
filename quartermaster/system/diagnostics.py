@@ -4,6 +4,7 @@ import platform
 import resource
 
 from quartermaster import __version__
+from quartermaster.system.scan_status import checked_failure
 from quartermaster.system import config, faults, performance
 from quartermaster.system.clock_health import ClockStatus
 
@@ -72,11 +73,21 @@ def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
         if isinstance(selections, list) and selections:
             # Export bounded enum totals, not adapter IDs, names, or raw failures.
             counts = dict.fromkeys(WIFI_SELECTION_STATES, 0)
+            failures = {}
             for row in selections[:32]:
                 state = row.get("state") if isinstance(row, dict) else None
                 if isinstance(state, str) and state in counts:
                     counts[state] += 1
+                if isinstance(row, dict):
+                    failure = checked_failure({"phase": row.get("failure_phase"),
+                                               "category": row.get("failure_category")})
+                    if failure:
+                        key = failure["phase"], failure["category"]
+                        failures[key] = failures.get(key, 0) + 1
             found["wifi_selections"] = counts
+            if failures:
+                found["wifi_selection_failures"] = [dict(phase=phase, category=category, count=count)
+                                                     for (phase, category), count in sorted(failures.items())]
     candidates = [(getattr(source, "state", "") in ("running", "stopping"),
                    getattr(source.deep, "debug_report_at", 0.0), source.deep)
                   for source in (drive, recon) if getattr(getattr(source, "deep", None), "debug", False) is True]

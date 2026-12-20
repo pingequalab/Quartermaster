@@ -252,10 +252,17 @@ These rendered examples show the interrupted link and the explicit recovery acti
 
 **Last fault** distinguishes serial write/reply failures, rejected replies, host checks and the session limit.
 **UART clock check timed out** means a query of the host clock used for UART timing took too long. It is separate
-from the system date and NTP synchronization used by HTTPS uploads. Only this read-only query receives bounded
-retries before a serial request: at most three 0.4-second attempts and two 0.05-second waits. A wrong clock value
-or changed pin configuration is still refused. Write bursts use the remaining original 0.5-second transaction
-budget; a partial or ambiguous write is not retried.
+from the system date and NTP synchronization used by HTTPS uploads. From 1.5.11, only this read-only query
+receives up to six attempts within a three-second decision budget before a serial request. Each query is
+limited to at most 0.4 seconds, with bounded waits between attempts. A result returned after its deadline
+cannot authorize transmission; the host needs a fresh successful check. Cancellation, a wrong clock value,
+changed pin configuration or exhausted retries still stop the connection. Operating-system scheduling can
+delay the return beyond the decision budget, but cannot make a late result valid.
+
+These retries do not send or replay a UART frame. FLOW2 retains pending data and command fragments within
+its existing 30-second idle lease; an expired session still requires recovery. Write bursts use the remaining
+original 0.5-second transaction budget, and a partial or ambiguous write is not retried. This host-side
+correction requires no Scout reflash and makes no GPS, UART routing or power changes.
 
 From 1.5.11, the host verifies that the serial descriptor is nonblocking and writes requests in paced
 four-byte bursts. It avoids changing serial configuration before each burst and avoids a second wait

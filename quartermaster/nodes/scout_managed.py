@@ -31,7 +31,12 @@ RECOVERY_MARK = "scout-recovery"
 # request. Allow scheduling/release time before any new-session request.
 RECOVERY_SECONDS = 32.0
 RECOVERY_BYTES = 256
-CLOCK_ATTEMPTS = 3
+# Clock queries run before a physical frame, including between retained DATA
+# and command fragments. FLOW2 keeps those fragments for its 30-second idle
+# lease. A short, separately bounded host-only retry must never replay a frame
+# or extend the 500 ms serial deadline. Each query still needs a fresh result.
+CLOCK_ATTEMPTS = 6
+CLOCK_CHECK_SECONDS = 3.0
 WRITE_READY_WAITS = 8
 _last_sessions = weakref.WeakKeyDictionary()
 
@@ -161,20 +166,51 @@ def _write_request(serial, data, timeout, clock, pause=time.sleep, *, fd=None):
     return sent
 
 
-def _check_clock(environment, remaining, cancelled, pause):
+def _check_clock(environment, remaining, cancelled, pause, monotonic=time.monotonic):
     """Retry only a timed-out host query, before any UART request is sent."""
-    for attempt in range(CLOCK_ATTEMPTS):
+    previous = None
+
+    def now():
+        nonlocal previous
+        value = monotonic()
+        if type(value) not in (int, float) or not math.isfinite(value) or \
+                previous is not None and value < previous:
+            raise TransportError("Invalid Scout clock-check timer")
+        previous = value
+        return value
+
+    deadline = now() + CLOCK_CHECK_SECONDS
+
+    def budget():
         if cancelled():
             raise TransportError("Scout connection was cancelled")
+        available = remaining()
+        started = now()
+        left = min(available, deadline - started)
+        if left <= 0:
+            raise ClockCheckTimeout("Scout core clock check timed out before serial request")
+        return started, left
+
+    for attempt in range(CLOCK_ATTEMPTS):
+        started, left = budget()
+        query_timeout = min(.4, left)
         try:
-            environment.clock(min(.4, remaining()))
+            environment.clock(query_timeout)
             if cancelled():
                 raise TransportError("Scout connection was cancelled")
+            # A successful subprocess may return late after host scheduling
+            # stalls. Its older sample is not permission to transmit now.
+            if now() > started + query_timeout:
+                raise subprocess.TimeoutExpired("Scout core clock check", query_timeout)
+            budget()
             return attempt > 0
+        except ClockCheckTimeout:
+            raise
         except subprocess.TimeoutExpired as exc:
             if attempt == CLOCK_ATTEMPTS - 1:
                 raise ClockCheckTimeout("Scout core clock check timed out before serial request") from exc
-            pause(.05)
+            _, left = budget()
+            pause(min(.05 * 2 ** attempt, .25, left))
         except Exception as exc:
             raise OSError("Scout core clock verification failed before serial request") from exc
 
@@ -323,7 +359,7 @@ class ScoutConnector:
                 unchanged()
                 # A slow vcgencmd process is not evidence of changed routing.
                 # Retrying this read-only host query cannot repeat node work.
-                retried = _check_clock(environment, lambda: .4, cancelled, self.pause)
+                retried = _check_clock(environment, lambda: .4, cancelled, self.pause, self.monotonic)
                 if retried:
                     unchanged()
                 last_guard = self.monotonic()
@@ -355,14 +391,14 @@ class ScoutConnector:
                 if not self.rails.retain_on(owner, [hardware.TOP_PORT_POWER]):
                     raise ValueError("Scout power is unavailable; no serial connection opened")
                 power_held = True
-            _check_clock(environment, remaining, self.cancelled, self.pause)
+            _check_clock(environment, remaining, self.cancelled, self.pause, self.monotonic)
             serial = environment.open()
             environment.verify_open(serial, before)
             after = environment.snapshot()
             scout_gpio._validate(after)
             if after != before:
                 raise ValueError("Scout GPIO environment changed")
-            _check_clock(environment, remaining, self.cancelled, self.pause)
+            _check_clock(environment, remaining, self.cancelled, self.pause, self.monotonic)
             # Only the physical UART exposes a POSIX descriptor. The injected
             # in-memory port keeps the same timed read contract.
             fd = serial.fileno() if hasattr(serial, "fileno") else None

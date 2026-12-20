@@ -124,6 +124,96 @@ def test_open_scan_close_serializes_journal_scan_drain_and_ownership_restore():
     assert helper.calls[0][1]["expected_phy"] == "phy1" and helper.calls[0][1]["expected_ifindex"] == 7
 
 
+@pytest.mark.parametrize("exc,category", [
+    (TimeoutError("private timeout detail"), "timeout"),
+    (HelperError("command failed: device or resource busy (-16)"), "busy"),
+    (HelperError("command failed: no buffer space available (-105)"), "buffers"),
+    (PermissionError("private permission detail"), "permission"),
+    (ms.Pending("USB scan adapter identity changed"), "identity"),
+    (ms.Pending("Waiting for USB automatic connection protection"), "guard"),
+    (ms.Declined("Adapter is in use; scanning all bands"), "connection"),
+    (ac.BusGone("private bus address"), "network-manager"),
+    (HelperError("private network name"), "helper"),
+    (ValueError("private malformed message"), "invalid"),
+    (OSError("private filename"), "io"),
+    (RuntimeError("private observation"), "unknown"),
+])
+def test_failure_record_is_whitelisted_and_does_not_export_original_text(exc, category):
+    assert ms.failure_record(exc, "scan") == {"phase": "scan", "category": category}
+    assert ms.failure_record(exc, "private-phase")["phase"] == "request"
+
+
+@pytest.mark.parametrize("value", [None, [], "private", {"phase": [], "category": "busy"},
+                                    {"phase": "scan", "category": {}},
+                                    {"phase": "private", "category": "busy"},
+                                    {"phase": "scan", "category": "private"}])
+def test_invalid_failure_fields_are_discarded(value):
+    assert ms.checked_failure(value) == {}
+
+
+@pytest.mark.parametrize("cleanup_ok", [True, False])
+def test_scan_failure_keeps_cause_through_worker_cleanup_and_proxy(cleanup_ok):
+    lease, system, journal, helper, _ = setup()
+    lease.open("wlan1", expected_phy="phy1", expected_ifindex=7)
+    helper.fail["exclusive_scan"] = HelperError("private radio detail: no buffer space available (-105)")
+    if not cleanup_ok:
+        helper.fail["exclusive_release"] = HelperError("private cleanup failure")
+    parent, child = socket.socketpair()
+    parent.settimeout(2)
+    thread = threading.Thread(target=ms.serve, args=(child, lease))
+    proxy = ms.Proxy("wlan1", expected_phy="phy1", expected_ifindex=7, journal_key="a" * 32)
+    proxy.sock, proxy.state, proxy.purpose = parent, "ready", "popular"
+    thread.start()
+    try:
+        with pytest.raises(HelperError, match=r"Popular-channel scan failed \(scan; buffers\)"):
+            proxy.request("scan", iface="wlan1", freqs=[5180])
+        assert proxy.last_failure == {"phase": "scan", "category": "buffers"}
+        assert proxy.state == ("fallback" if cleanup_ok else "pending")
+        assert system.props["Managed"] is cleanup_ok
+        assert bool(journal.rows) is not cleanup_ok
+        thread.join(2)
+        assert not thread.is_alive()
+    finally:
+        parent.close()
+        child.close()
+        thread.join(2)
+
+
+@pytest.mark.parametrize("stage,category", [("preflight", "connection"), ("ownership", "network-manager"),
+                                           ("reserve", "busy")])
+def test_acquisition_failure_preserves_stage_before_cleanup(stage, category):
+    lease, system, _, helper, _ = setup()
+    if stage == "preflight":
+        system.props["State"] = 100
+    elif stage == "ownership":
+        system.uncertain = True
+    else:
+        helper.fail["exclusive_start"] = HelperError("device or resource busy (-16)")
+    parent, child = socket.socketpair()
+    parent.settimeout(2)
+    thread = threading.Thread(target=ms.serve, args=(child, lease))
+    thread.start()
+    try:
+        ms._send(parent, {"cmd": "open", "iface": "wlan1", "phy": "phy1", "ifindex": 7})
+        reply = ms._receive(parent, ms.MAX_REPLY)
+        assert reply == {"state": "fallback", "failure": {"phase": stage, "category": category}}
+        assert system.props["Managed"]
+    finally:
+        parent.close()
+        child.close()
+        thread.join(2)
+
+
+def test_proxy_keeps_failure_diagnostic_after_successful_restore(monkeypatch):
+    proxy = ms.Proxy("wlan1", journal_key="a" * 32)
+    proxy.sock = Socket()
+    proxy.last_failure = {"phase": "scan", "category": "timeout"}
+    monkeypatch.setattr(ms, "_send", lambda *args: None)
+    monkeypatch.setattr(ms, "_receive", lambda *args: {"state": "restored"})
+    assert proxy._call({"cmd": "close"}) == {"state": "restored"}
+    assert proxy.last_failure == {"phase": "scan", "category": "timeout"}
+
+
 @pytest.mark.parametrize("phy,ifindex", [("phy2", 7), ("phy1", 8), ("phy9", 10)])
 def test_replacement_before_worker_identity_capture_is_never_leased(phy, ifindex):
     lease, system, journal, helper, _ = setup()

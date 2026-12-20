@@ -45,6 +45,8 @@ def scan_error_words(value):
         ui_message("Selected band subsets require a disconnected USB adapter"),
         ui_message("Selected bands unavailable; stop and retry"),
         ui_message("Waiting for USB automatic connection protection"),
+        ui_message("Popular-channel scan failed (%s; %s)"),
+        ui_message("Selected-band scan failed (%s; %s)"),
     ))
 
 
