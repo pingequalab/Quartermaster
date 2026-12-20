@@ -15,7 +15,7 @@ These matter more than anything else:
 
 ## How the bands are shared
 
-- **Ordinary adapters** sweep their supported bands. The development CardputerZero candidate can assign one eligible tri-band USB to all permitted 5 and 6 GHz frequencies while the built-in radio covers 2.4 GHz. Other USB radios retain full-band scans. This requires a verified exclusive scan lease; unsupported combinations keep ordinary scanning. See [automatic allocation and its limits](wifi-adapters.md#automatic-wi-fi-and-radio-choices).
+- **Ordinary adapters** sweep their supported bands. With two tri-band USB adapters on Auto and Monitor Off, both retain 2.4, 5 and 6 GHz coverage where the driver and country settings allow it. Neither is automatically restricted to the higher bands. The built-in radio keeps its existing 2.4 GHz and internet responsibilities. You can deliberately select a narrower supported band set for an eligible USB adapter. See [Auto and explicit radio choices](wifi-adapters.md#automatic-wi-fi-and-radio-choices).
 - **Nodes** split the channels between them, so with more nodes each channel is heard more often. See [Nodes](nodes.md).
 - **Listening adapters** (Deep scan) also split the channels between them, each on its own share.
 - **Wi-Fi bands kept** only leaves networks out of the log. It never finds more.
@@ -48,8 +48,8 @@ driver behavior, connected-network traffic and the number of enabled channels ca
 Wardrive temporarily [pauses saved-network auto-connect](wifi-adapters.md#automatic-connections-during-a-wardrive)
 on eligible disconnected USB scanners. Avoiding a connection attempt can prevent an interruption, but it
 does not shorten a radio's channel dwell or guarantee a faster sweep. Ordinary NetworkManager requests
-retain their empty options; the optional automatic high-band role changes the selected USB's requested
-frequencies without shortening dwell. Completion notifications remove a polling delay, and a persistent
+retain their empty options, with no automatic per-adapter band restriction. An explicit band selection
+changes that adapter's requested frequencies without shortening dwell. Completion notifications remove a polling delay, and a persistent
 D-Bus connection avoids starting a new request process each time. Neither bypasses the driver's scan
 schedule. Compare saved **Performance** reports for sweep counts, mean duration,
 scan errors and GPS gaps under similar conditions; a higher scan count alone is not proof of better coverage.
@@ -59,10 +59,11 @@ timeout can complete a call too. The counter does not certify that every physica
 that every nearby network was heard.
 
 The goal is more useful coverage per unit of time, not a larger counter. Reducing the number of scanned
-channels or listening too briefly can increase the apparent rate while missing networks. The automatic
-high-band role keeps all enabled frequencies in its assigned bands, including non-preferred 6 GHz
-channels. It can still change which antenna hears a particular 2.4 GHz network, so equivalent total
-network yield requires a comparable route, time, antenna setup and GPS availability. No scan-rate number
+channels or listening too briefly can increase the apparent rate while missing networks. Auto does not
+supply a popular-channel-only list or restrict a tri-band USB to its higher bands. An explicit subset
+keeps the enabled frequencies in the selected bands, including non-preferred 6 GHz channels, but excludes
+networks on the other bands from that adapter. Comparing network yield requires a comparable route, time,
+antenna setup and GPS availability. No scan-rate number
 is a guaranteed maximum or a guarantee of outperforming another receiver.
 
 To see how fast the adapters of your own device sweep, the repository has a tool. Stop the wardrive, then run it on the device, in a copy of the repository:

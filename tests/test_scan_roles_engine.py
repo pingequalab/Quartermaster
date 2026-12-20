@@ -1,4 +1,4 @@
-"""Automatic host roles stay inside Cardputer wardriving and preserve user choices."""
+"""Ordinary Auto coverage stays full-band without changing independent radio controls."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from quartermaster.modes import engine
+from quartermaster.radio import scan_roles
 from tests.test_scan_roles import INTERNAL, USB, OTHER
 
 
@@ -27,30 +28,24 @@ def mode(**changes):
 def test_other_profiles_explicit_modes_and_global_band_choices_are_untouched(changes, monkeypatch):
     def never(*args, **kwargs):
         raise AssertionError("automatic role must not start here")
-    monkeypatch.setattr(engine.scan_roles, "Roles", never)
+    monkeypatch.setattr(scan_roles, "Roles", never)
     subject = mode(**changes)
     before = deepcopy(subject.cfg)
     assert engine.Wardrive._automatic_roles(subject, subject.adapters) is subject.adapters
     assert subject.cfg == before and subject._scan_roles is None
 
 
-def test_new_policy_cannot_change_monitor_scout_gps_or_existing_settings(monkeypatch):
+def test_default_auto_never_acquires_a_high_band_role_or_changes_existing_settings(monkeypatch):
     cfg = {"deep_scan": False, "direct_scan": False, "radio_tuning": False, "wifi_bands": "all",
            "wifi_pause": 0.0, "scout_scan_band": "5", "scout_role": "scanner", "gps_source": "auto",
            "drive_alert_volume": "high", "ble_source": "auto"}
     before = deepcopy(cfg)
-    calls = []
-    class Plan:
-        def __init__(self, adapters, held):
-            calls.append((list(adapters), held))
-        def attach(self, adapters, available):
-            calls.append((list(adapters), list(available)))
-            return adapters
-    monkeypatch.setattr(engine.scan_roles, "Roles", Plan)
+    def forbidden(*args, **kwargs):
+        pytest.fail("Auto must not create an automatic restricted-band plan")
+    monkeypatch.setattr(scan_roles, "Roles", forbidden)
     subject = mode(cfg=cfg)
     assert engine.Wardrive._automatic_roles(subject, subject.adapters) is subject.adapters
-    assert calls[0][1]("wlan1") and calls[0][1]("wlan2") and not calls[0][1]("wlan0")
-    assert cfg == before
+    assert cfg == before and subject._scan_roles is None
 
 
 @pytest.mark.parametrize("selected", ["internal", "external", ["wlan1", "wlan2"]])
@@ -72,3 +67,90 @@ def test_disabled_internal_never_supplies_an_assumed_24_ghz_keeper():
         internal["radio_id"]: {"mode": "off"}}})
     chosen = engine.Wardrive._chosen_adapters(subject)
     assert engine.Wardrive._automatic_roles(subject, chosen) == [USB, OTHER]
+
+
+@pytest.mark.parametrize("initial_usb_count", [1, 2])
+def test_auto_startup_and_hotplug_keep_both_usb_radios_on_ordinary_scans(tmp_path, monkeypatch, initial_usb_count):
+    from tests.fakes import QuietFleet
+
+    attached = [INTERNAL, USB, OTHER][:1 + initial_usb_count]
+    recoveries = []
+    class Recovery:
+        status = "clear"
+        closed = False
+        def __init__(self, **kwargs):
+            recoveries.append(self)
+        def blocked(self, adapter):
+            return False
+        def close(self):
+            self.closed = True
+    def forbidden(*args, **kwargs):
+        pytest.fail("Auto must never discover or lease a high-band scanner")
+    monkeypatch.setattr(scan_roles, "Roles", forbidden)
+    monkeypatch.setattr(engine.selected_scan, "RecoveryGroup", Recovery)
+    monkeypatch.setattr(engine.hardware, "wifi_adapters", lambda: deepcopy(attached))
+    monkeypatch.setattr(engine.Wardrive, "_housekeeping", lambda self: None)
+    cfg = {"ble": False, "adsb": False, "deep_scan": False, "direct_scan": False,
+           "radio_tuning": False, "wifi_bands": "all", "scout_scan_band": "5", "gps_source": "auto"}
+    saved = deepcopy(cfg)
+    drive = engine.Wardrive(cfg, SimpleNamespace(snapshot=lambda: {}), root=tmp_path,
+                           adapters=None, fleet=QuietFleet)
+
+    def unchanged():
+        assert drive.fleet.adapters == attached
+        assert not any(any(key in radio for key in ("scan_plan", "scan_freqs", "scan_bands", "helper"))
+                       for radio in drive.fleet.adapters)
+        assert all(radio["bands"] == ["2.4", "5", "6"] for radio in drive.fleet.adapters if radio["external"])
+        assert drive._scan_roles is None and drive.cfg == saved
+
+    try:
+        drive.start()
+        unchanged()
+        assert recoveries and drive._usb_connections is not None
+        for radios in ([INTERNAL, USB, OTHER], [INTERNAL, OTHER], [INTERNAL, USB, OTHER]):
+            attached[:] = radios
+            drive._follow_adapters()
+            unchanged()
+    finally:
+        drive.stop()
+        drive.wifi_names.close(timeout=2.0)
+    assert recoveries[0].closed, "legacy ownership recovery must still receive cleanup"
+
+
+def test_auto_passthrough_does_not_rewrite_an_independently_selected_plan():
+    plan = object()
+    selected = dict(USB, scan_selection=["5", "6"], scan_selection_mode="5+6", scan_plan=plan)
+    chosen = [INTERNAL, selected, OTHER]
+    subject = mode()
+    assert engine.Wardrive._automatic_roles(subject, chosen) is chosen
+    assert chosen[1]["scan_plan"] is plan and chosen[1]["scan_selection"] == ["5", "6"]
+    assert chosen[1]["bands"] == ["2.4", "5", "6"] and "scan_freqs" not in chosen[1]
+
+
+@pytest.mark.parametrize("bands,frequencies", [(["5"], [5180, 5260]), (["6"], [5955, 6115]),
+                                              (["5", "6"], [5180, 5260, 5955, 6115])])
+def test_explicit_subset_keeps_its_own_dispatch_and_cleanup_after_auto_restore(monkeypatch, bands, frequencies):
+    import threading
+    from tests.test_selected_scan import SelectedHelper, Proxy, selected
+
+    real_selections = engine.selected_scan.Selections
+    monkeypatch.setattr(engine.selected_scan, "Selections", lambda held: real_selections(
+        held=held, connect=lambda: (SelectedHelper(), "ready", ""), proxy=Proxy))
+    chosen = [INTERNAL, selected(USB, bands), OTHER]
+    saved = deepcopy(chosen)
+    subject = mode(_selected_scans=None)
+    ordinary = engine.Wardrive._automatic_roles(subject, chosen)
+    assert ordinary is chosen and subject._scan_roles is None
+    result = engine.Wardrive._selected_roles(subject, ordinary)
+    plan = result[1]["scan_plan"]
+    try:
+        ready = plan.prepare(result[1], threading.Event())
+        assert ready["scan_policy"] == "selected-bands" and ready["scan_bands"] == bands
+        assert ready["scan_freqs"] == frequencies and plan.proxy.state == "ready"
+        assert result[0] is INTERNAL and result[2] is OTHER and chosen == saved
+        assert len(subject._selected_scans.plans) == 1
+    finally:
+        subject._selected_scans.close()
+        if plan.cleanup is not None:
+            plan.cleanup.join(timeout=2.0)
+    assert plan.proxy.state == "restored", "explicit selection must retain ownership cleanup"

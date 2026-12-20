@@ -184,7 +184,7 @@ What the install adds:
 
 How it is kept safe:
 
-- It starts only when Quartermaster asks for it. Nothing listens until you turn on Deep scan and start a wardrive or Recon, or start Biscuit or JCMK node mode.
+- It starts only when Quartermaster asks for it. Monitor listening requires Deep scan and a wardrive or Recon. Explicit USB band subsets can also use its managed scan reservations with Monitor Off. Biscuit and JCMK node modes use their separate helper sessions.
 - It runs as its own user without special rights, except the two network rights it needs and the quartermaster-usbreset group, which lets it reset the 7 known adapters after a brownout.
 - It answers only members of the quartermaster-radio group, and only a fixed list of commands.
 - It has no way to change the country. The only frames it sends are the messages of [Biscuit node](biscuit.md) and [JCMK node](jcmk.md) mode to the Biscuit or the Dual Band Wardriver, on 2.4 GHz channel 6, while one of those modes runs. It never touches the built-in Wi-Fi.
@@ -200,11 +200,11 @@ systemd uses the already-created account instead of allocating a temporary UID. 
 no home directory, no interactive shell and no NetworkManager control permission grant.
 
 This fixed identity lets the system bus authenticate the helper when it reads NetworkManager's
-device ownership for the automatic high-band scan safety check. Some `dbus-daemon` configurations
+device ownership for selected-band scan safety checks and ownership recovery. Some `dbus-daemon` configurations
 deliberately exclude dynamic-user lookups to avoid a deadlock. Installing the NSS module alone
 does not resolve that case. A helper that answers its own socket can therefore still fail its
 ownership check. Ordinary scans remain available; a "Radio helper ready" message alone does not
-confirm that the high-band role was acquired. See [systemd's account-selection rules](https://www.freedesktop.org/software/systemd/man/248/systemd.exec.html#User=)
+confirm that a selected-band reservation is ready or that recovery has completed. See [systemd's account-selection rules](https://www.freedesktop.org/software/systemd/man/248/systemd.exec.html#User=)
 and [the system-bus compatibility issue](https://github.com/systemd/systemd/issues/22737).
 
 The installer checks that an existing account with this name is a local nonlogin system account

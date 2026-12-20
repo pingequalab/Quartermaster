@@ -20,7 +20,7 @@ from quartermaster.logbook.timed_position import TimedPositions, timed
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.lora import mesh, sx1262
-from quartermaster.radio import autoconnect, deepscan, managed_scan, scan_roles, selected_scan
+from quartermaster.radio import autoconnect, deepscan, managed_scan, selected_scan
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
 from quartermaster.system import faults, hardware, ownership, performance, powerguard, radio_choices
@@ -1041,15 +1041,12 @@ class Wardrive:
         return self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
 
     def _automatic_roles(self, adapters):
-        """One optional high-band USB scan role; never enables monitor mode."""
-        if (self.display_profile != "cardputer" or self.lora_only or
-                self.cfg.get("deep_scan") or self.cfg.get("direct_scan") or self.cfg.get("radio_tuning") or
-                self.cfg.get("wifi_bands", "all") != "all"):
-            return adapters
-        if self._scan_roles is None:
-            self._scan_roles = scan_roles.Roles(adapters, held=lambda iface:
-                self._usb_connection_status().get(iface) in ("held", "already-blocked"))
-        return self._scan_roles.attach(adapters, available=self._unparked(adapters))
+        """Auto retains each adapter's ordinary supported-band scan path.
+
+        Existing ownership recovery remains independent, so a lease left by an
+        earlier build is restored before the affected adapter resumes scanning.
+        """
+        return adapters
 
     def _sync_usb_connections(self, adapters):
         """Reserve USB scanners without changing their scan backend, bands, or connection profiles.

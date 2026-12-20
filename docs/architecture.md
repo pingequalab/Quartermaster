@@ -51,28 +51,34 @@ flowchart LR
 | `quartermaster` | The CardputerZero launcher, or `quartermaster@<user>.service` on a DIY Pi | The app: UI, scanning, logging, uploads |
 | Radio helper (`packaging/radiod.py`) | systemd socket activation, as a dynamic user | The only privileged code: monitor interfaces, direct scans, radio tuning and the 6 GHz node modes. Whatever a connection changed is put back when it closes, so an app crash never leaves an adapter in monitor mode |
 | Deep scan frame reader (`radio.monitor.run`) | `multiprocessing` with the `spawn` context | Parsing 802.11 frames is CPU-bound; a process of its own keeps the screen and the managed scans smooth |
-| USB connection worker (`radio.autoconnect`) | Wardrive, as the app user | Temporarily pauses NetworkManager device auto-connect on eligible disconnected USB scanners; restores its changes on normal stop or loss of the app's socket. It never changes saved connection profiles or scan requests |
-| Managed scan worker (`radio.managed_scan`) | An eligible CardputerZero USB scan worker, as the app user | Owns one temporary NetworkManager Managed lease and the matching exclusive helper session. Orders scan completion, helper cleanup and management restoration, with a private recovery journal |
+| USB connection worker (`radio.autoconnect`) | Wardrive, or explicit USB choices in Recon, as the app user | Temporarily pauses NetworkManager device auto-connect on eligible disconnected USB scanners; restores its changes on normal stop or loss of the app's socket. It never changes saved connection profiles or scan requests |
+| Managed scan worker (`radio.managed_scan`) | An explicitly restricted USB scan worker, as the app user | Owns one temporary NetworkManager Managed lease and the matching exclusive helper session. Orders scan completion, helper cleanup and management restoration, with a private recovery journal |
 | `rtl_adsb`, `rtl_test`, `rtl_fm`, `aplay`, `pw-play` | The app | Existing tools are used for the RTL-SDR and the sound card, so neither runs inside Python. One program at a time reads the stick |
 
 ## Threads inside the app
 
-The USB connection coordinator only queues adapter snapshots from Wardrive. Its worker verifies USB
+The USB connection coordinator queues adapter snapshots from Wardrive and explicit USB choices in Recon. Its worker verifies USB
 identity, NetworkManager's unique bus owner and device object, disconnected state and IPv4/IPv6 default
 routes before reserving an adapter. It leaves built-in, connected and routed interfaces alone. A private
 per-user journal records a change before it is attempted. Recovery checks the boot and device identities
-before restoring it. The worker uses existing authorization and fails without preventing scans if control
-is unavailable. Restoration has an explicit result; a pending record is not treated as a successful restore.
+before restoring it. The worker uses existing authorization. Unavailable control does not prevent ordinary
+Auto scans; an explicit subset waits for the required hold. Restoration has an explicit result; a pending
+record is not treated as a successful restore.
 The control is NetworkManager's device-level
 [`Autoconnect` property](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.Device.html#gdbus-property-org-freedesktop-NetworkManager-Device.Autoconnect),
 which is separate from a saved connection profile's `connection.autoconnect` setting.
 
-The development CardputerZero allocation is proposed by `radio.allocation` and activated by
-`radio.scan_roles` only between sweeps. It requires an enabled built-in 2.4 GHz scanner and one
-disconnected tri-band USB radio with matching current helper capabilities. That USB receives all permitted
-5 and 6 GHz frequencies; any other USB keeps its ordinary full-band backend. Explicit monitor, direct-scan
-or tuning modes, global band filters, Recon and other display profiles keep their existing allocation.
-The pure policy never rewrites a radio's physical capabilities.
+Auto retains the ordinary supported-band backend for each selected radio. The earlier experimental
+`radio.allocation` / `radio.scan_roles` high-band proposal is no longer attached by Wardrive at startup
+or hotplug. With Monitor Off, both tri-band USB adapters therefore retain their enabled 2.4, 5 and 6 GHz
+coverage. Monitor, direct-scan and tuning modes retain their separate controls, and physical capability
+reports are never rewritten.
+
+Explicit preferences follow stable hardware identity through `system.radio_choices`. `radio.selected_scan`
+keeps All supported bands on the ordinary managed scan path and gives eligible USB subsets independent
+managed-mode reservations. Explicit adapters are excluded from the monitor planner. A selected subset
+does not silently fall back to excluded bands if acquisition or scanning fails. The ownership and recovery
+machinery remains in place for these selections and unfinished leases from earlier builds.
 
 Acquisition first confirms the connection worker's hold, then starts a separate same-user worker. It
 journals the exact USB kernel identity before setting the runtime NetworkManager Managed property false.
@@ -86,8 +92,8 @@ An exclusive scan request and a start request are journaled before being sent. M
 uncertain outcomes, not permission to replay or change ownership. Normal cleanup waits for matching
 completion or a checked kernel-idle result before restoring link state and NetworkManager management.
 If cleanup cannot be proved, only the affected scanner waits and its recovery record is retained.
-The helper also journals its link-state changes. On startup, pending recovery runs even if the new drive
-does not qualify for the automatic split. The worker re-resolves NetworkManager names against the same
+The helper also journals its link-state changes. On Wardrive or Recon startup, pending recovery runs even
+if the adapter now uses Auto. This includes leases left by the earlier automatic split. The worker re-resolves NetworkManager names against the same
 USB kernel identity: some NetworkManager versions preserve an explicit unmanaged state across a service
 restart. A new daemon name alone does not prove restoration.
 
