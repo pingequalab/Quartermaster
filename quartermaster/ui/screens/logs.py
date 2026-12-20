@@ -138,7 +138,11 @@ class Logs(Screen, ListMixin):
         if not files:
             empty_state(c, "folder", *self.empty_words())
             return
-        if self.kind == "all":
+        local_only = all(entry.get("local") for entry in files)
+        if local_only:
+            c.text((8, TOP - 2), ui_message("Local records without GPS are never uploaded"),
+                   font("bold", 10), AMBER, width=W - 16)
+        elif self.kind == "all":
             self.clamp(len(files), self.VISIBLE)
             upload_line(c, app, status, "" if app.square or files[self.index].get("local") else ui_message("Press U to send"))
         else:
@@ -148,8 +152,9 @@ class Logs(Screen, ListMixin):
         c.line((8, TOP + 11, W - 8, TOP + 11))
         c.text((11, TOP + 14), plural(len(files), "log"), font("bold", 7), FAINT)
         c.text((116, TOP + 14), TYPE_NAMES[self.kind], font("bold", 7), GOLD)
-        for x, service in zip(self.COLUMNS, uploads.SERVICES):
-            c.text_center(x, TOP + 14, SITE_SHORT[service], font("bold", 7), FAINT)
+        if not local_only:
+            for x, service in zip(self.COLUMNS, uploads.SERVICES):
+                c.text_center(x, TOP + 14, SITE_SHORT[service], font("bold", 7), FAINT)
         self.clamp(len(files), self.VISIBLE)
         saved = app.accounts()
         for row, entry in enumerate(files[self.top:self.top + self.VISIBLE]):
@@ -167,9 +172,10 @@ class Logs(Screen, ListMixin):
             elif entry.get("local"):
                 c.pill(116, y + 2, "LOCAL", font("monob", 8), BG, AMBER, height=11)
             c.text_right(196, y + 3, size_text(entry["size"]), font("mono", 9), MUTED)
-            marks = app.uploader.marks(entry["name"], saved)
-            for x, service in zip(self.COLUMNS, uploads.SERVICES):
-                upload_mark(c, x, y + 4, marks[service])
+            if not local_only:
+                marks = app.uploader.marks(entry["name"], saved)
+                for x, service in zip(self.COLUMNS, uploads.SERVICES):
+                    upload_mark(c, x, y + 4, marks[service])
         self.scrollbar(c, len(files), self.VISIBLE, y0=self.LIST_TOP)
 
     def handle(self, key, app):
