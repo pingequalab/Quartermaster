@@ -792,6 +792,8 @@ class NodeManager:
         self._thread = None
         self._scout_generation = 0
         self._scout_connecting = False
+        from quartermaster.nodes.scout_recovery import ScoutRecovery
+        self._scout_recovery = ScoutRecovery(self)
         from quartermaster.nodes.shared_channels import SharedChannels
         self._shared_channels = SharedChannels(self)
 
@@ -842,6 +844,13 @@ class NodeManager:
         Ordinary USB discovery never calls this or opens the Scout GPIO port.
         The connector owns the existing hardware lease and verified serial open.
         """
+        return self._connect_scout(connector)
+
+    def scout_recovery_status(self, node_id=None):
+        """Cached recovery state only; never opens, reads or writes a port."""
+        return self._scout_recovery.snapshot(node_id)
+
+    def _connect_scout(self, connector, recovery_token=None):
         if not self.allow_scout:
             raise ValueError(SCOUT_PLATFORM)
         from quartermaster.nodes.scout_managed import ScoutConnector, TRANSPORT
@@ -850,12 +859,19 @@ class NodeManager:
         with self.lock:
             if not self.allow_scout or not isinstance(connector, ScoutConnector) or not connector.available():
                 raise ValueError("Scout experimental transport is not enabled and accepted")
+            recovering = recovery_token is not None
+            if recovering and not self._scout_recovery.valid(recovery_token):
+                raise ValueError("Scout connection was cancelled")
+            if not recovering and self._scout_recovery.active():
+                raise ValueError("Scout automatic recovery is still finishing")
             if self._scout_connecting or any(link.transport == TRANSPORT for link in self.links.values()):
                 raise ValueError("Scout experimental connection is already open")
-            if connector.recovery and self.owner is not None:
+            if connector.recovery and self.owner is not None and not recovering:
                 raise ValueError("Stop and save the current activity before recovering Scout")
             self._scout_generation += 1
             generation = self._scout_generation
+            if recovering:
+                recovery_token.connection_generation = generation
             self._scout_connecting = True
         link = None
         try:
@@ -866,9 +882,13 @@ class NodeManager:
             if link.hello is None or link.identity is None or link.identity["factory"] != link.node_id:
                 raise ValueError("Scout experimental identity is incomplete")
             link.ready, link.additive, link.transport = True, True, TRANSPORT
+            link._scout_recovery_token = recovery_token
             with self.lock:
                 if generation != self._scout_generation or not self.allow_scout or self._stop.is_set():
                     raise ValueError("Scout connection was cancelled")
+                if recovering and (not self._scout_recovery.valid(recovery_token) or
+                                   link.node_id != recovery_token.node_id):
+                    raise ValueError("Scout recovery identity or activity changed")
                 if link.node_id in self.links or len(self.links) >= MAX_NODES:
                     raise ValueError("This node is already connected or the node limit is reached")
                 link.listener = self
@@ -889,7 +909,13 @@ class NodeManager:
             self._save(saved)
             if request is not None and self.on_identity is not None:
                 self.on_identity(request)
-            if self.threads:
+            if not recovering:
+                from quartermaster.nodes.scout_recovery import connector_factory
+                with self.lock:
+                    if generation != self._scout_generation or self.links.get(link.node_id) is not link:
+                        raise ValueError("Scout connection was cancelled")
+                    self._scout_recovery.arm(link.node_id, connector_factory(connector, link.node_id))
+            if self.threads and not recovering:
                 link.start()
             return link.node_id
         except Exception:
@@ -904,6 +930,7 @@ class NodeManager:
     def disconnect_scout(self):
         """Fence pending opens and close only the experimental GPIO connection."""
         with self.lock:
+            self._scout_recovery.cancel(disarm=True)
             self._scout_generation += 1
             self._scout_connecting = False
             links = [link for link in self.links.values() if link.transport.startswith("scout-gpio-")]
@@ -1578,6 +1605,9 @@ class NodeManager:
                     self.tries[real] = (0, self.clock())
                 self._prune_identity_errors()
                 self._replan()
+                if link.transport == "scout-gpio-poll-v2" and link.error == SCOUT_INTERRUPTED:
+                    status = self.last[node_id].get("transport_status") or {}
+                    self._scout_recovery.failed_link(link, status.get("failure_reason"))
             if link.real not in self.away:
                 hardware.let_go_port(link.real, "node")
                 self.tries[link.real] = (0, self.clock() + 1.0)
@@ -1596,6 +1626,7 @@ class NodeManager:
         """A wardrive or Recon starts: the nodes in use get their plans and start. Bluetooth only with ble, Wi-Fi
         only on the bands kept (None: all)."""
         with self._callback_gate, self.lock:
+            self._scout_recovery.new_activity()
             self.recording_generation += 1
             self._recording_started = self.clock()
             self.owner, self.sinks, self.ble = owner, (wifi_sink, ble_sink), bool(ble)
@@ -1608,6 +1639,7 @@ class NodeManager:
         with self._callback_gate, self.lock:
             if self.owner is not owner:
                 return
+            self._scout_recovery.cancel()
             self.recording_generation += 1
             self._recording_started = None
             for node_id in self.started:
@@ -1869,6 +1901,8 @@ class NodeManager:
         """Take a node out of the settings. The hub forgets a wireless node now, or when it is next plugged in; a hub
         stops being one."""
         with self.lock:
+            if node_id == self._scout_recovery.node_id:
+                self._scout_recovery.cancel(disarm=True)
             entry = self._entry(node_id) or {}
             link = self.links.get(node_id)
             if entry.get("wireless") and self.hub_link is not None and self.hub_ok:
@@ -2202,6 +2236,8 @@ class NodeManager:
         Its channels go to the other nodes at once. Waits up to a second for the port to close: call it off the
         screen thread. Nothing opens its ports, nor the port it comes back on, until take_back()."""
         with self.lock:
+            if node_id == self._scout_recovery.node_id:
+                self._scout_recovery.cancel(disarm=True)
             link = self.links.get(node_id)
             if link is None:
                 return None

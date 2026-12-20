@@ -34,7 +34,7 @@ RECOVERY_BYTES = 256
 # Clock queries run before a physical frame, including between retained DATA
 # and command fragments. FLOW2 keeps those fragments for its 30-second idle
 # lease. A short, separately bounded host-only retry must never replay a frame
-# or extend the 500 ms serial deadline. Each query still needs a fresh result.
+# or extend the request's serial deadline. Each query still needs a fresh result.
 CLOCK_ATTEMPTS = 6
 CLOCK_CHECK_SECONDS = 3.0
 WRITE_READY_WAITS = 8
@@ -394,6 +394,9 @@ class ScoutConnector:
             return _write_request(serial, data, timeout, self.monotonic, fd=fd)
 
         def read(size, timeout):
+            # Keep a silent read's wait capped at 500 ms. The separate one-second
+            # POLL/ACK/STATUS budget tolerates host wakeup stalls or split bursts;
+            # it never retries an empty read or starts another physical request.
             if fd is not None:
                 return _read_ready(fd, size, min(timeout, .5))
             serial.timeout = min(timeout, .5)
@@ -442,7 +445,7 @@ class ScoutConnector:
             if read(1, 0):
                 needs_recovery = True
                 raise ValueError("Scout GPIO has stale data; no command sent")
-            client = self.client_factory(Exchange(write, read, self.monotonic, timeout=.5,
+            client = self.client_factory(Exchange(write, read, self.monotonic, timeout=.5, reply_timeout=1.0,
                                                   before_transaction=guard), self._fresh_session())
             client.open()
             port = NodePort(client, policy, self.monotonic, on_closed=release, cancelled=self.cancelled)

@@ -37,6 +37,12 @@ The GPIO guide includes [first installation using the CardputerZero itself](Scou
 updates, recovery and disabling the host setup. Flashing uses a USB data cable while detached; after setup,
 normal C5 data and GPS use the top connector with Scout USB unplugged.
 
+For a previously verified GPIO connection interrupted during Wardrive or Recon, see
+[automatic recovery and its limits](Scout-GPIO-Flow.md#automatic-recovery-of-a-previously-connected-scout).
+The host can attempt a bounded fresh-session recovery while other radios and GPS keep their existing
+settings. The mandatory quiet lease wait remains, and an absent cap or failed first connection is not
+automatically retried. Manual **Recover C5** still requires saving and stopping the activity first.
+
 ## Board, firmware and credits
 
 - [PINGEQUA Scout Cap product page](https://www.pingequa.com/products/cardputer-adv-scout-cap) provides the board specifications, connector map and purchase information.
