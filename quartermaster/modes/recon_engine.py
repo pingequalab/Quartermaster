@@ -20,6 +20,7 @@ import zlib
 
 from quartermaster.alerts import drive_watch, recon, tones
 from quartermaster.logbook import wigle
+from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.tracker import distance_m
 from quartermaster.logbook.timed_position import TimedPositions, timed
@@ -87,12 +88,15 @@ class AlertSound:
 
 class Recon:
     def __init__(self, cfg, gps, root=DEFAULT_ROOT, adapters=None, ble=None, fleet=WifiFleet, sound=None,
-                 clock=time.time, nodes=None, deep=deepscan.DeepScan, *, display_profile="cardputer", scout=None):
+                 clock=time.time, nodes=None, deep=deepscan.DeepScan, *, display_profile="cardputer", scout=None,
+                 wifi_names=None):
         self.cfg = dict(cfg)
         self.deep_class, self.deep = deep, None
         self.nodes = nodes
         self.gps = gps
         self.root = Path(root)
+        self._own_wifi_names = wifi_names is None
+        self.wifi_names = wifi_names if wifi_names is not None else NameHistory(self.root, clock=clock)
         self.adapters = adapters
         self.ble = ble
         self._own_ble = ble is None
@@ -145,6 +149,7 @@ class Recon:
             raise RuntimeError("Recon is still finishing its recording")
         ownership.claim("recon")
         try:
+            self.wifi_names.start()
             directory = self.root / "recon"
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             self._hotplug = self._hotplug or self.adapters is None
@@ -203,6 +208,8 @@ class Recon:
                 _stop_source("Cleaning up a failed Recon start", self.stop)
             else:
                 ownership.release("recon")
+                if self._own_wifi_names:
+                    _stop_source("Closing Recon network name history", self.wifi_names.close, timeout=0.0)
             raise
 
     def _deep_scan(self, usable):
@@ -331,6 +338,9 @@ class Recon:
                     pass
                 self._log = None
         ownership.release("recon")
+        if self._own_wifi_names:
+            # Persistence belongs to its worker; finishing a scan or releasing radios never waits on storage.
+            _stop_source("Closing Recon network name history", self.wifi_names.close, timeout=0.0)
         with self._observations:
             self.state = "idle"
             self._finishing_stop = False
@@ -520,7 +530,13 @@ class Recon:
             device["rssi"] = rssi
             device["rssi_history"].append((now, rssi))
             if transport == "wifi":
-                device["name"] = item.get("ssid") or (device.get("name", "") if item.get("frame") else "")
+                # A blank reading does not erase a name actually heard in this session. Classification above
+                # still uses this observation's own fields, never a name remembered from another session.
+                name = item.get("ssid")
+                if name:
+                    self.wifi_names.observe(address, name, now)
+                device["name"] = name or device.get("name", "")
+                device["previous_name"] = "" if device["name"] else self.wifi_names.lookup(address, now)
             else:
                 device["name"] = item.get("name") or result.get("name", "") or (
                     device.get("name", "") if partial else "")

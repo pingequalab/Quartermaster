@@ -43,7 +43,21 @@ Under them:
 
 Below that, one line in amber or red appears when something needs your attention, such as "GPS fix lost. Logging pauses until it is back." See [Troubleshooting](troubleshooting.md).
 
-The list at the bottom shows the newest devices heard. For Wi-Fi each row shows the band, the name ("(hidden)" when the network sends no name), the security, the channel and the signal strength. Bluetooth rows show **BT**. Networks on your ignore list show **IGNORED** and are never written to the log.
+The list at the bottom shows the newest devices heard. For Wi-Fi each row shows the band, the name, the security, the channel and the signal strength. Bluetooth rows show **BT**. Networks on your ignore list show **IGNORED** and are never written to the log.
+
+### Hidden networks and remembered names
+
+A hidden network has not supplied a usable name in that observation. Quartermaster can still identify its access point by its BSSID, the Wi-Fi address. **Hidden 01:23:45**, for example, uses the last three pairs of that address so unnamed entries are easier to tell apart. This suffix is a short display aid, not a unique identity; tracking always uses the full address. Band, channel, security and signal remain available. Small DIY screens show the details that fit their layout.
+
+When Quartermaster hears a name for the same access point during a drive, it updates the existing entry. A later blank reading does not erase that name or create another unique network just because the name changed. Recon now retains names heard within its session in the same way. Actual newly received names replace older ones.
+
+**Previously: Example name** means the local history remembers that name for the exact access point, but the current entry has not confirmed it. The hint can come from an earlier drive, another mode or an entry released from memory during a long session. Recon's device details show **Previously seen as** and explain that distinction alongside the full address and radio details. An access point can be renamed, replaced or imitate another address, so a remembered name is a hint rather than proof of its present name or owner. Manufacturer evidence, where Recon already provides it, is separate from the network name.
+
+Historical hints are for the screen. They do not fill the current recording's SSID, alter unique-network counts or supply evidence to alert classifications. Names actually heard during the current drive still follow the existing saved-log behavior. Quartermaster cannot discover a never-observed name from the address alone.
+
+To inspect an unnamed device in Recon on CardputerZero, press **A** to show all devices, select its row and press **OK**. On a DIY screen, hold **K3**, choose **All**, then open the device. The detail view can be scrolled to read the full address and radio information.
+
+Name history works with **Monitor mode Off**. It uses observations already delivered by the existing scanners and nodes; it adds no connection attempt, scan request or channel change. The cache learns from this version onward and does not scan old recording files. See [Files and logs](files.md#remembered-wi-fi-names) for storage, retention and removal.
 
 ## Keys on the wardrive screen
 

@@ -18,6 +18,7 @@ from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.positions import FixIndex
 from quartermaster.logbook.timed_position import TimedPositions, timed
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
+from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.lora import mesh, sx1262
 from quartermaster.radio import autoconnect, deepscan, managed_scan, scan_roles
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
@@ -268,7 +269,7 @@ class Wardrive:
     def __init__(self, cfg, gps, root=DEFAULT_ROOT, adapters=None, ble=None, fleet=WifiFleet, clock=time.time,
                  nodes=None, receiver=adsb.Receiver, sdr=None, cap=None, listener=mesh.Listener, alerts=DriveWatch,
                  player=None, deep=deepscan.DeepScan, guard=powerguard.PowerGuard, *, display_profile="cardputer",
-                 lora_only=False, scout=None):
+                 lora_only=False, scout=None, wifi_names=None):
         self.cfg = dict(cfg)
         # A LoRa wardrive logs mesh nodes alone: no Wi-Fi, Bluetooth, node or aircraft radio is started for it.
         self.lora_only = bool(lora_only)
@@ -291,6 +292,8 @@ class Wardrive:
         self.node_clock = getattr(nodes, "clock", None) or time.monotonic
         self.gps = gps
         self.root = Path(root)
+        self._own_wifi_names = wifi_names is None
+        self.wifi_names = wifi_names if wifi_names is not None else NameHistory(root, clock=clock)
         self.logs = self.root / "logs"
         self.clock = clock
         self.state = "idle"
@@ -384,6 +387,8 @@ class Wardrive:
                 pass
         self._recover()
         try:
+            if not self.lora_only:
+                self.wifi_names.start()
             self._begin()
         except BaseException:
             try:
@@ -394,6 +399,8 @@ class Wardrive:
                 faults.note("Cleaning up a failed wardrive start")
             finally:
                 self._release_radios()
+                if self._own_wifi_names:
+                    self.wifi_names.close(timeout=0.0)
                 _writing.discard(os.path.realpath(str(self.logs)))
             raise
 
@@ -1117,6 +1124,8 @@ class Wardrive:
                     self._stopped = time.monotonic()
                     self.state = "stopped"
             self._release_radios()
+            if self._own_wifi_names:
+                self.wifi_names.close(timeout=0.0)
             _writing.discard(os.path.realpath(str(self.logs)))
 
     def _save_stop(self, save, began, monitor_stats):
@@ -1422,11 +1431,15 @@ class Wardrive:
         if not net["ssid"] and not self.cfg.get("log_hidden", True):
             return "filtered", False
         ignored = net["bssid"] in self.ignore_macs or net["ssid"] in self.ignore_names
+        # History is display-only and does not bypass filters or store ignored names.
+        if not ignored and net["ssid"]:
+            self.wifi_names.observe(net["bssid"], net["ssid"], now)
+        previous = self.wifi_names.lookup(net["bssid"], now) if not net["ssid"] and not ignored else ""
         with self._lock:
             device, new, reason = self.tracker.observe(
                 WIFI, net["bssid"], net["rssi"], now, fix, name=net["ssid"], security=net["security"],
                 capabilities=net["capabilities"], channel=net["channel"], frequency=net["frequency"],
-                band=net["band"], ignored=ignored)
+                band=net["band"], ignored=ignored, previous_name=previous)
             if reason:
                 self._log(WIFI, _record(device), net["rssi"], fix, now)
             elif fix is None:

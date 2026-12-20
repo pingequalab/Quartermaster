@@ -25,6 +25,7 @@ from quartermaster.ui.node_screen import NodeMenu
 from quartermaster.ui.radio_screens import RadioMenu
 from quartermaster.ui.screens.radio_assignments import RadioAssignments
 from quartermaster.ui.stats_screen import StatsPages
+from quartermaster.ui.wifi_text import network_title, radio_details
 
 
 HANDHELD_RECON = (recon_screens.Recon, recon_screens.Categories, recon_screens.ReconDetail, recon_screens.Finder)
@@ -510,8 +511,18 @@ class SquareUI:
         limit = (bottom - y) // (self.small.size + 3)
         if limit > 0:
             for device in app.drive.tracker.recent(limit, screen.KINDS[screen.filter]):
-                c.text((5, y), device.name or device.mac, self.small, TEXT, width=self.size - 10)
+                if y + self.small.size + 3 > bottom:
+                    break
+                wifi = device.kind == "WIFI"
+                title = network_title(device.name, getattr(device, "previous_name", ""), device.mac) if wifi else \
+                    device.name or device.mac
+                c.text((5, y), title, self.small, MUTED if wifi and not device.name else TEXT,
+                       width=self.size - 10)
                 y += self.small.size + 3
+                if wifi and not device.name and y + self.small.size + 3 <= bottom:
+                    c.text((5, y), radio_details(device.band, device.channel, device.security, device.rssi),
+                           self.small, MUTED, width=self.size - 10)
+                    y += self.small.size + 3
 
     def confirm(self, c, screen):
         y = self.paragraph(c, screen.title, 4, GOLD, face=self.bold)

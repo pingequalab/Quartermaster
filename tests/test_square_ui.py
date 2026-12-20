@@ -320,8 +320,10 @@ def test_hat_throws_a_wardrive_away_with_the_stick_after_asking_once(app, drawn)
     assert list(app.logs_dir.glob(".quartermaster_*.part"))
     press(app, "ENTER", "RIGHT", "ENTER", "RIGHT", "ENTER")
     assert not app.wardriving and isinstance(app.screen, screens.Home)
-    assert app.toast_text == "Wardrive thrown away. Nothing was saved."
-    assert [path for path in app.root.rglob("*") if path.is_file() and path.name != "config.json"] == []
+    assert app.toast_text == "Wardrive thrown away. Recording not kept."
+    assert [path for path in app.root.rglob("*") if path.is_file()
+            and path.name != "config.json" and not (path.parent == app.root and
+                 (path.name == "wifi-names.json" or path.name.startswith(".wifi-names-")))] == []
 
 
 def test_optional_battery_and_receivers_on_wardrive(app, drawn, monkeypatch):

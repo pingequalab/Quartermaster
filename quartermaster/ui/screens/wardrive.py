@@ -13,6 +13,7 @@ STARTING = ui_message("Bluetooth discovery is starting")   # never sent by the s
 from quartermaster.ui.gfx import (AMBER, BAND_COLOR, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, MUTED,
                                   RED, SURFACE, TEXT, W, clock, font, rssi_color)
 from quartermaster.ui.screens.base import TOP, Screen, fmt_rssi, plural
+from quartermaster.ui.wifi_text import network_title
 
 
 SECURITY_COLOR = {"OPEN": RED, "WEP": RED, "WPA": AMBER, "OWE": CYAN}
@@ -282,7 +283,8 @@ class Wardrive(Screen):
             wifi = device.kind == WIFI
             c.tag(4, y + 1, (device.band or "?") if wifi else "BT", BAND_COLOR.get(device.band, GOLD) if wifi else CYAN,
                   21)
-            name = device.name or ("(hidden)" if wifi else device.mac)
+            name = network_title(device.name, getattr(device, "previous_name", ""), device.mac) if wifi else \
+                device.name or device.mac
             c.text((29, y), name, font("ui", 10), FAINT if device.ignored else TEXT if device.name else MUTED,
                    width=150)
             if device.ignored:

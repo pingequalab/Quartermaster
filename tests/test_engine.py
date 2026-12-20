@@ -535,7 +535,7 @@ def test_the_log_and_the_summary_are_on_disk_under_their_names_when_the_wardrive
     real, synced = os.fsync, []
 
     def fsync(fd):
-        if os.readlink("/proc/self/fd/%d" % fd).startswith(str(tmp_path)):
+        if os.readlink("/proc/self/fd/%d" % fd).startswith(str(tmp_path / "logs")):
             folder = os.path.samestat(os.fstat(fd), os.stat(tmp_path / "logs"))
             assert folder or stat.S_ISREG(os.fstat(fd).st_mode)
             synced.append(("folder" if folder else os.fstat(fd).st_size,
@@ -2268,7 +2268,10 @@ def test_a_summary_saved_early_goes_when_its_part_ends_without_a_row(tmp_path):
 
 
 def everything(folder):
-    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file())
+    # The independent name cache is not a recording or an artifact owned by this drive.
+    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file()
+                  and not (path.parent == folder and
+                           (path.name == "wifi-names.json" or path.name.startswith(".wifi-names-"))))
 
 
 @pytest.mark.parametrize("cfg", [{}, {"log_rows": "track"}])

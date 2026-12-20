@@ -86,13 +86,14 @@ class Ends:
 
 
 class Device:
-    __slots__ = ("kind", "mac", "name", "security", "capabilities", "channel", "frequency", "band", "first_seen",
+    __slots__ = ("kind", "mac", "name", "previous_name", "security", "capabilities", "channel", "frequency", "band", "first_seen",
                  "last_seen", "sightings", "rssi", "best", "worst", "logged_best", "logged_worst", "logged_at",
                  "logged_pos", "rows", "extra", "ignored", "order", "ends", "part", "sent", "fresh")
 
     def __init__(self, kind, mac, now, order=0):
         self.kind, self.mac, self.order = kind, mac, order
         self.name = self.security = self.capabilities = self.band = ""
+        self.previous_name = ""            # display hint only; never an observed SSID or upload name
         self.channel = self.frequency = None
         self.first_seen = self.last_seen = now
         self.sightings = 0
@@ -164,6 +165,9 @@ class Tracker:
                     setattr(device, name, value)
             if fields.get("name"):
                 device.name = fields["name"]
+                device.previous_name = ""
+            elif not device.name:
+                device.previous_name = fields.get("previous_name", "")
             if fields.get("ignored"):
                 device.ignored = True
             if device.ignored or not fix or not fix.get("valid") or rssi is None:

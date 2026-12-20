@@ -3453,7 +3453,9 @@ def test_the_about_screen_thanks_the_people_who_helped(tmp_path, monkeypatch):
 
 def all_files(folder):
     return {str(path.relative_to(folder)): path.read_bytes() for path in folder.rglob("*")
-            if path.is_file() and path.name not in ("config.json", "uploads.json", ".uploads.json")}
+            if path.is_file() and path.name not in ("config.json", "uploads.json", ".uploads.json")
+            and not (path.parent == folder and
+                     (path.name == "wifi-names.json" or path.name.startswith(".wifi-names-")))}
 
 
 def test_the_stop_dialog_can_throw_the_wardrive_away_after_asking_once(tmp_path, drawn):
@@ -3481,7 +3483,8 @@ def test_the_stop_dialog_can_throw_the_wardrive_away_after_asking_once(tmp_path,
     assert "The log is saved and sent to your upload sites." in screen_text(app, drawn)
     press(app, "RIGHT", "ENTER")
     assert isinstance(app.screen, screens.Confirm) and app.screen.title == "Throw away this wardrive?"
-    assert app.screen.detail == "412 networks will be lost. Nothing is saved or uploaded."
+    assert app.screen.detail == ("412 networks will be lost. No recording is kept or uploaded. "
+                                 "Remembered Wi-Fi names are kept.")
     assert app.screen.choice == 0 and app.screen.danger and app.screen.extra is None and app.wardriving
     press(app, "ENTER")
     assert isinstance(app.screen, screens.Wardrive) and app.wardriving and len(all_files(tmp_path)) > len(earlier)
@@ -3489,7 +3492,7 @@ def test_the_stop_dialog_can_throw_the_wardrive_away_after_asking_once(tmp_path,
     assert isinstance(app.screen, screens.Wardrive) and app.wardriving
     press(app, "ENTER", "RIGHT", "ENTER", "RIGHT", "ENTER")
     assert not app.wardriving and isinstance(app.screen, screens.Home) and len(app.stack) == 1
-    assert app.toast_text == "Wardrive thrown away. Nothing was saved." and kicked == []
+    assert app.toast_text == "Wardrive thrown away. Recording not kept." and kicked == []
     assert all_files(tmp_path) == earlier and name not in app.uploader.ledger.data
     app.uploader.run_pass()
     assert app.sent == sent and "1 saved" in screen_text(app, drawn)
@@ -3506,14 +3509,15 @@ def test_a_wardrive_whose_first_parts_a_site_already_has_says_so_when_it_is_thro
     parts = [path.name for path in app.drive.log_paths]
     assert len(parts) >= 2 and not app.sent_early(parts)
     press(app, "ENTER", "RIGHT", "ENTER")
-    assert app.screen.detail == "412 networks will be lost. Nothing is saved or uploaded."
+    assert app.screen.detail == ("412 networks will be lost. No recording is kept or uploaded. "
+                                 "Remembered Wi-Fi names are kept.")
     press(app, "ESC")
     app.uploader.run_pass()
     assert {name for _, name in app.sent} == set(parts[:-1]) and app.sent_early(parts)
     press(app, "ENTER", "RIGHT", "ENTER")
     assert app.screen.title == "Throw away this wardrive?" and app.screen.danger and app.screen.choice == 0
     assert app.screen.detail == ("412 networks will be removed from this device. Parts already uploaded stay on "
-                                 "the upload sites.")
+                                 "the upload sites. Remembered Wi-Fi names are kept.")
     press(app, "RIGHT", "ENTER")
     assert not app.wardriving and all_files(tmp_path) == before and app.uploader.ledger.data == {}
     assert app.toast_text == "Wardrive thrown away. Uploaded parts stay on the sites." and app.toast_color == gfx.GOLD
@@ -3547,7 +3551,7 @@ def test_a_wardrive_that_could_not_write_for_a_while_is_thrown_away_without_that
     assert app.screen.detail == "The wardrive stops. Cannot write the log: No space left on device."
     press(app, "RIGHT", "ENTER", "RIGHT", "ENTER")
     assert not app.wardriving and all_files(tmp_path) == {}
-    assert app.toast_text == "Wardrive thrown away. Nothing was saved." and app.toast_color == gfx.GOLD
+    assert app.toast_text == "Wardrive thrown away. Recording not kept." and app.toast_color == gfx.GOLD
 
 
 def test_the_safe_choice_stays_the_one_chosen_and_y_still_saves(tmp_path, drawn):
@@ -3568,7 +3572,8 @@ def test_a_wardrive_still_waiting_for_gps_can_be_thrown_away(tmp_path, drawn):
     press(app, "W", "ENTER")
     assert app.screen.labels == ("Cancel", "Stop", "Stop, don't save")
     press(app, "RIGHT", "ENTER")
-    assert app.screen.detail == "0 networks will be lost. Nothing is saved or uploaded."
+    assert app.screen.detail == ("0 networks will be lost. No recording is kept or uploaded. "
+                                 "Remembered Wi-Fi names are kept.")
     press(app, "RIGHT", "ENTER")
     assert not app.wardriving and isinstance(app.screen, screens.Home) and all_files(tmp_path) == {}
 
@@ -3578,7 +3583,8 @@ def test_throwing_a_wardrive_away_counts_bluetooth_too_and_says_what_could_not_b
     press(app, "W")
     app.drive._ble_sink([{"address": "AA:BB:CC:00:00:01", "rssi": -60, "name": "Tag", "address_type": 0}], {})
     press(app, "ENTER", "RIGHT", "ENTER")
-    assert app.screen.detail == "412 networks and 1 Bluetooth device will be lost. Nothing is saved or uploaded."
+    assert app.screen.detail == ("412 networks and 1 Bluetooth device will be lost. No recording is kept or uploaded. "
+                                 "Remembered Wi-Fi names are kept.")
     monkeypatch.setattr(app.drive, "_throw_away", lambda: setattr(app.drive, "failed", "Some files stay"))
     press(app, "RIGHT", "ENTER")
     assert app.toast_text == "Some files stay" and app.toast_color == gfx.RED and not app.wardriving

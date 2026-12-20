@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased network name improvements
+
+- **Remembered Wi-Fi names.** Keep a bounded private history of names actually observed for exact access-point addresses. Hidden sightings can display a clearly marked historical name between sessions. Historical hints do not fill recording SSIDs, change device counts or provide alert evidence. Loading and grouped persistence run outside scan callbacks.
+- **Recon name retention.** Preserve a name heard during the current session when a later ordinary or frame observation has no name. A newly received nonempty name replaces it, while classification continues to use the current observation.
+- **Hidden network details.** Distinguish unnamed entries with a short access-point address and retain radio metadata. Recon details identify historical names separately and show the full address. CardputerZero and DIY layouts use the same name provenance.
+
+These local changes preserve the scan candidate's radio allocation, scan timing, Monitor preference, Scout transport and GPS path. Hardware acceptance and publication are separate steps.
+
 ## Unreleased scan candidate
 
 - **Scan completion notifications.** Wake the waiting adapter directly when its kernel scan event arrives. Keep the existing request spacing, deadlines, partial-result delivery and fallback polling. Each adapter retains its own worker.

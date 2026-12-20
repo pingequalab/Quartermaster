@@ -14,6 +14,7 @@ from quartermaster.system.language import message as ui_message
 from quartermaster.aircraft import adsb, hackrf, skyview
 from quartermaster.alerts import drive_watch, tones
 from quartermaster.lora import mesh, radios, session as lora_session, sx1262, topusb
+from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.modes import engine
 from quartermaster.modes.engine import DEFAULT_ROOT, Wardrive
 from quartermaster.modes.foxhunt import FoxHunt
@@ -341,7 +342,7 @@ class App:
                  uploader=None, hw=None, accounts_path=None, config_path=None, tester=uploads.test,
                  setup=SetupServer, nodes=None, flasher_class=flasher.Flasher, updates=updates_check.check, cap=None,
                  viewer=None, intro=None, stats=None, fox=None, stick=None, launcher_link=None, top_board=None,
-                 diy_hat=None, scout_profile=None):
+                 diy_hat=None, scout_profile=None, wifi_names=None):
         self.display, self.keyboard, self.gps, self.cfg = display, keyboard, gps, cfg
         self._restored = cfg.pop("config_restored", None)
         set_theme(cfg.get("theme"))
@@ -362,6 +363,7 @@ class App:
             from quartermaster.ui.square import SquareUI
             self.square = SquareUI(display.width, handheld=profile == "r36max")
         self.root = root
+        self.wifi_names = wifi_names if wifi_names is not None else NameHistory(root)
         self.logs_dir = root / "logs"
         self.accounts_path = accounts_path
         self.config_path = config_path
@@ -393,9 +395,9 @@ class App:
         self.scout = FactoryScanner(cardputer=self.cardputer, band=cfg.get("scout_scan_band", "5"))
         self.wardrive_factory = wardrive or (
             lambda c, g, **extra: Wardrive(c, g, root=root, nodes=self.nodes, cap=self.cap, player=self.player,
-                                          scout=self.scout, display_profile=profile, **extra))
+                                          scout=self.scout, display_profile=profile, wifi_names=self.wifi_names, **extra))
         self.recon = recon or Recon(cfg, gps, root=root, nodes=self.nodes, sound=AlertSound(self.player),
-                                    scout=self.scout, display_profile=profile)
+                                    scout=self.scout, display_profile=profile, wifi_names=self.wifi_names)
         self.fox_factory = fox or (lambda c, device: FoxHunt(c, device, self.gps))
         self.fox = None
         self.viewer_factory = viewer or (lambda: skyview.Viewer(
@@ -1469,11 +1471,14 @@ class App:
         if self.sent_early(path.name for path in self.drive.log_paths):
             detail = ui_message("%s will be removed from this device. Parts already uploaded stay on the upload sites.")
         else:
-            detail = ui_message("%s will be lost. Nothing is saved or uploaded.")
-        self.confirm(ui_message("Throw away this wardrive?"), detail % lost, ui_message("Throw away"), self.discard_wardrive, danger=True)
+            detail = ui_message("%s will be lost. No recording is kept or uploaded.")
+        detail = detail % lost
+        if not getattr(self.drive, "lora_only", False):
+            detail += " " + ui_message("Remembered Wi-Fi names are kept.")
+        self.confirm(ui_message("Throw away this wardrive?"), detail, ui_message("Throw away"), self.discard_wardrive, danger=True)
 
     def discard_wardrive(self):
-        """Stop the wardrive and remove everything it wrote. Nothing more of it is uploaded, and the toast says
+        """Stop the wardrive and remove its recording files. Nothing more of it is uploaded, and the toast says
         what happened: files that could not be removed, or parts an upload site already had."""
         if not self.wardriving:
             return
@@ -1491,7 +1496,7 @@ class App:
         elif sent:
             self.toast(ui_message("Wardrive thrown away. Uploaded parts stay on the sites."), GOLD, 5)
         else:
-            self.toast(ui_message("Wardrive thrown away. Nothing was saved."), GOLD, 5)
+            self.toast(ui_message("Wardrive thrown away. Recording not kept."), GOLD, 5)
 
     def stop_wardrive(self, show=True, upload=True, *, low_battery=False):
         if not self.wardriving:
@@ -2038,6 +2043,7 @@ class App:
             getattr(self.keyboard, "flush", lambda: None)()
         drawn = 0.0
         try:
+            self.wifi_names.start()
             while self.running:
                 try:
                     self.step(0.02 if isinstance(self.screen, screens.Splash) else 0.05)
@@ -2084,9 +2090,12 @@ class App:
             self._shutdown()
         finally:
             try:
-                self.top_board.close()
+                self.wifi_names.close()
             finally:
-                self.launcher.close(preserve=self.restart_for is not None)
+                try:
+                    self.top_board.close()
+                finally:
+                    self.launcher.close(preserve=self.restart_for is not None)
 
     def _shutdown(self):
         if self.cardputer and getattr(self, "_scout_gpio_workers", ()):
