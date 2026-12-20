@@ -51,7 +51,11 @@ Older drives and a drive interrupted before a clean stop may have no performance
 | With fix / No fix | Observations passing user filters, with or without a usable observation-time GPS fix. With fix is not a saved-row count: repeats may add no row, and write failures are reported separately. |
 | Waiting / Before fix | Observations received before the first usable fix, or delayed reports originating before it. |
 | Filtered | Observations excluded by the configured signal, band, hidden-network or ignore rules. |
-| Sweeps / Sweep mean | Completed managed scans and mean elapsed time, before handing the results to the logger. These include driver wait time. |
+| Scan returns / Mean scan wait | Calls that returned scan results, including empty results, and their mean elapsed time before handing results to the logger. These include driver wait time. A return does not prove that the radio finished scanning. The JSON retains the existing `sweeps` and `sweep_seconds` keys for compatibility. |
+| Confirmed finishes | Returned calls with a matching interface's kernel finish notification, or a successful owned-helper scan completion. This is completion evidence, not proof that every permitted channel was visited or every network was heard. |
+| Scan aborts / Wait limits | Returned calls that observed an abort, or reached the existing wait deadline without confirmation. Fresh observations are still passed to alerts and recording. These outcomes do not introduce retries or change scan timing. |
+| Cache settled / Unverified returns | Returns based on stable polled results, or calls without matching completion evidence. Neither is counted as a confirmed finish. |
+| Stopped waits | Calls that returned after scanning was cancelled for stop or adapter removal. Existing stop and save rules remain unchanged. |
 | Scan errors / Read errors | Failed scan attempts, or observations that could not be processed. |
 | Processing | Wall time spent processing delivered batches, including lock waits and logging. It is not CPU utilization. |
 | GPS gaps | Sampled time without a usable fix, including the initial fix wait. Fix-loss count starts after the first usable fix. |
@@ -67,6 +71,17 @@ Radio numbers follow first use in this drive. Drivers and USB model IDs help ide
 names are not exported because some contain a MAC address. Identical USB radios are not distinguished by serial
 number. The current frame protocol combines monitor listeners before delivering networks, so their network
 contribution is honestly labeled **Monitor pool**, not attributed to the first adapter.
+
+Reports produced before scan-outcome measurements were added display **Not measured** for those counters. Their
+old sweep count cannot be reconstructed into confirmed finishes. Node and Scout firmware sweep counts remain
+separate from these host-radio scan outcomes. Hardware shows the latest returned host scan outcome, including
+an abort or expired wait, while the next request is in progress. A valid empty scan is still valid; zero scan
+errors alone does not establish that an adapter received any networks or completed a radio scan.
+
+For optional popular-channel scans, Hardware and Performance show the bounded failure phase and category.
+**Auto restored** appears only after ownership cleanup has confirmed that ordinary scanning can resume. The
+report does not retain raw driver errors or private radio identifiers. These indicators describe the known
+failure stage; they do not establish the underlying driver or hardware cause.
 
 Monitor measurements come from a read-only helper query, at most once every ten seconds. They count successful
 driver tuning operations even on quiet channels, with frequencies visited per band, time since the oldest visit,

@@ -68,6 +68,7 @@ class ScanEvents:
         self.read_failed = False
         self.child, self.tried, self.closed = None, None, False
         self.seen = {}
+        self.outcome_epoch, self.endings = 0, {}
 
     def alive(self):
         child = self.child
@@ -82,6 +83,8 @@ class ScanEvents:
             if self.closed or (self.tried is not None and now - self.tried < EVENTS_RETRY):
                 return False
             self.tried, self.seen = now, {}
+            self.outcome_epoch += 1
+            self.endings = {}
             self.read_failed = False
             self.generation += 1
             self.changed.notify_all()
@@ -105,6 +108,8 @@ class ScanEvents:
         with self.lock:
             if self.child is child:
                 self.seen = {}
+                self.outcome_epoch += 1
+                self.endings = {}
                 self.read_failed = True
                 self.generation += 1
                 self.changed.notify_all()
@@ -130,6 +135,9 @@ class ScanEvents:
                 entry[0], entry[2], entry[3] = entry[0] + 1, now, now
             else:
                 entry[1], entry[2] = entry[1] + 1, None
+                if kind in ("finished", "aborted"):
+                    ended = self.endings.setdefault(interface, [0, 0])
+                    ended[kind == "aborted"] += 1
             self.versions[interface] = self.versions.get(interface, 0) + 1
             self.changed.notify_all()
 
@@ -137,6 +145,19 @@ class ScanEvents:
         """Take this before looking at state, so an event between look and wait cannot be lost."""
         with self.lock:
             return self.generation, self.versions.get(interface, 0)
+
+    def outcome_token(self, interface):
+        """Read-only evidence separate from scheduling and ordinary wake generations."""
+        with self.lock:
+            return self.outcome_epoch, *self.endings.get(interface, (0, 0))
+
+    def observe(self, interface):
+        """Take scheduling state and terminal evidence from the same listener instant."""
+        with self.lock:
+            starts, ends, since = self.seen.get(interface, (0, 0, None, None))[:3]
+            state = starts, ends, since is not None and self.clock() - since < LONGEST_SWEEP
+            evidence = self.outcome_epoch, *self.endings.get(interface, (0, 0))
+            return state, evidence
 
     def wait(self, interface, token, seconds, halt):
         """Sleep until this radio changes, the reader ends, or a fleet stop/unplug wakes it."""
@@ -178,6 +199,8 @@ class ScanEvents:
     def stop(self):
         with self.lock:
             child, self.child, self.closed = self.child, None, True
+            self.outcome_epoch += 1
+            self.endings = {}
             self.generation += 1
             self.changed.notify_all()
         if child is None:
@@ -421,6 +444,8 @@ class AdapterScanner:
         self.last_error = ""
         self.sweeps = 0
         self.last_sweep_seconds = None
+        self.last_scan_outcome = "unverified"
+        self._scan_outcome = "unverified"
         self.direct = None          # None: untested, True: iw may trigger scans, False: use NetworkManager
         self.halt = _ScanStop(self._wake_events)
         self.sleep = self.halt.wait
@@ -499,6 +524,7 @@ class AdapterScanner:
         source = self.adapter
         plan = source.get("scan_plan")
         self._scan_adapter = source
+        self._scan_outcome = "unverified"
         try:
             health_error = self._health_error()
             if health_error:
@@ -508,6 +534,8 @@ class AdapterScanner:
                 self._plans.append(plan)
             self._scan_adapter = plan.prepare(source, self.halt) if plan is not None else source
             if self.halt.is_set():
+                self._scan_outcome = "cancelled"
+                self.last_scan_outcome = self._scan_outcome
                 return []
             self.active_policy = self.scan_adapter.get("scan_policy", "auto")
             self.active_bands = list(self.scan_adapter.get("scan_bands", self.scan_adapter.get("bands", [])))
@@ -515,8 +543,12 @@ class AdapterScanner:
             succeeded = getattr(plan, "succeeded", None) if "scan_selection" in source else None
             if succeeded is not None and not self.halt.is_set():
                 succeeded(self.scan_adapter)
+            if self.halt.is_set():
+                self._scan_outcome = "cancelled"
+            self.last_scan_outcome = self._scan_outcome
             return result
         except Exception as exc:
+            self.last_scan_outcome = "error"
             if "scan_selection" in source:
                 self.active_policy = "popular-pending" if source.get("channel_priority") == "popular" else "selected-pending"
                 self.active_bands = []
@@ -642,6 +674,7 @@ class AdapterScanner:
                 return None
             self._helper_error = self.last_error = ""
             self.method = "helper"
+            self._scan_outcome = "completed"
             return text
         events = self.events if freqs is not None and self.events is not None and self.events.start() else None
         deadline = self.clock() + TIMEOUT
@@ -740,7 +773,9 @@ class AdapterScanner:
         that starts nothing is made again. None when the events stop coming, which sends this sweep back to
         polling."""
         token = self._event_token(events, self.interface)
-        starts, ends, sweeping = events.look(self.interface)
+        observe = getattr(events, "observe", None)
+        state, evidence = observe(self.interface) if observe else (events.look(self.interface), None)
+        starts, ends, sweeping = state
         self._event_requested, self._event_inflight = None, sweeping
         deadline = started + self.sweep_timeout
         rest = 0.0 if sweeping else events.ready_in(self.interface)
@@ -751,7 +786,8 @@ class AdapterScanner:
             if not events.alive():
                 return None
             token = self._event_token(events, self.interface)
-            starts, ends, sweeping = events.look(self.interface)
+            state, evidence = observe(self.interface) if observe else (events.look(self.interface), None)
+            starts, ends, sweeping = state
             self._event_inflight = sweeping
             rest = 0.0 if sweeping else events.ready_in(self.interface)
         asked = None if sweeping else self.clock()
@@ -774,7 +810,8 @@ class AdapterScanner:
                 return None
             now = self.clock()
             token = self._event_token(events, self.interface)
-            began, over, _ = events.look(self.interface)
+            state, after = observe(self.interface) if observe else (events.look(self.interface), None)
+            began, over, _ = state
             self._event_inflight = self._event_inflight or began != starts
             if over != ends or now >= deadline:
                 break
@@ -785,6 +822,15 @@ class AdapterScanner:
             elif self.handover is not None and (asked is None or began != starts) and \
                     now - max(started, self._read_at or started) >= HANDOVER:
                 self._hand_over(started)
+        # Count evidence without changing any wait, request or result delivery.
+        # Both kinds in one observation window are ambiguous; a reader restart
+        # is likewise not evidence that this adapter completed its scan.
+        if evidence is not None and after is not None and evidence[0] == after[0]:
+            finished, aborted = after[1] > evidence[1], after[2] > evidence[2]
+            if finished != aborted:
+                self._scan_outcome = "completed" if finished else "aborted"
+        if self._scan_outcome == "unverified" and over == ends and now >= deadline:
+            self._scan_outcome = "deadline"
         raw = self._dump()
         if asked is None and over == ends:
             events.forget(self.interface)
@@ -825,6 +871,7 @@ class AdapterScanner:
             window = (self.clock() - started) * 1000 + 300
             fresh = sum(1 for ago in _SEEN_RAW.findall(raw) if int(ago) <= window)
             if (fresh and fresh == previous) or self.clock() >= deadline:
+                self._scan_outcome = "polled" if fresh and fresh == previous else "deadline"
                 return self._text(raw)
             previous = fresh
             # A failed event reader is not evidence that its accepted/uncertain
@@ -971,7 +1018,8 @@ class WifiFleet:
                 networks = scanner.scan()
                 scanned = True
                 if self.performance is not None:
-                    self.performance.sweep(scanner.adapter, self.clock() - began, True)
+                    self.performance.sweep(scanner.adapter, self.clock() - began, True,
+                                           outcome=getattr(scanner, "last_scan_outcome", "unverified"))
                 failures = 0
                 scanner.last_error = ""
                 if not gone.is_set():
@@ -979,7 +1027,7 @@ class WifiFleet:
                 gone.wait(self.interval + self.spacing.get(scanner.interface, 0.0))
             except Exception as exc:
                 if not scanned and self.performance is not None:
-                    self.performance.sweep(scanner.adapter, self.clock() - began, False)
+                    self.performance.sweep(scanner.adapter, self.clock() - began, False, outcome="unverified")
                 known = isinstance(exc, (ScanUnavailable, OSError, subprocess.SubprocessError))
                 if not known:
                     faults.note("Wi-Fi scan on %s" % scanner.interface)
@@ -1005,6 +1053,7 @@ class WifiFleet:
     def status(self):
         return [{"interface": s.interface, "method": s.method, "sweeps": s.sweeps,
                  "sweep_seconds": s.last_sweep_seconds, "error": s.last_error,
+                 "scan_outcome": getattr(s, "last_scan_outcome", "unverified"),
                  "radio_health": dict(getattr(s, "radio_health", {})),
                  "label": s.adapter.get("label", ""), "bands": s.adapter.get("bands", []),
                  "active_policy": getattr(s, "active_policy", "auto"),

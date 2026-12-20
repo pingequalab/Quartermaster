@@ -18,13 +18,17 @@ def priority_rows(found):
     if priority is None:
         return []
     from quartermaster.ui.channel_priority import full_age, phase_words
-    return [("", ui_message("Channel priority"), GOLD),
+    rows = [("", ui_message("Channel priority"), GOLD),
             (ui_message("Status"), phase_words(priority)),
             (ui_message("Learned channels"), str(priority.get("history_channels", 0))),
             (ui_message("Last full sweep"), full_age(priority)),
             (ui_message("Priority passes"), str(priority.get("priority_passes", 0))),
             (ui_message("Full sweeps"), str(priority.get("full_sweeps", 0))),
             (ui_message("Priority sweeps"), str(priority.get("priority_sweeps", 0)))]
+    if "failure_phase" in priority:
+        template = "Auto restored: %s / %s" if priority.get("ordinary_restored") else "Failure: %s / %s"
+        rows.append(("", ui_message(template) % (priority["failure_phase"], priority["failure_category"]), AMBER))
+    return rows
 
 
 def drive_rows(found, *, include_monitor=True, include_priority=True):
@@ -51,10 +55,18 @@ def drive_rows(found, *, include_monitor=True, include_priority=True):
                  (ui_message("Filtered"), str(radio.get("filtered", 0))),
                  (ui_message("Before fix"), str(radio.get("late", 0))),
                  (ui_message("Read errors"), str(radio.get("errors", 0))),
-                 (ui_message("Sweeps"), str(sweeps)),
-                 (ui_message("Sweep mean"), seconds(radio.get("sweep_seconds", 0) / sweeps) if sweeps else ui_message("No sweep yet")),
+                 (ui_message("Scan returns"), str(sweeps)),
+                 (ui_message("Mean scan wait"), seconds(radio.get("sweep_seconds", 0) / sweeps) if sweeps else ui_message("No sweep yet")),
                  (ui_message("Scan errors"), str(radio.get("scan_errors", 0))),
                  (ui_message("Processing"), seconds(radio.get("processing_seconds", 0)))]
+        outcomes = radio.get("scan_outcomes")
+        if isinstance(outcomes, dict):
+            rows += [(label, str(outcomes.get(key, 0))) for key, label in (
+                ("completed", ui_message("Confirmed finishes")), ("aborted", ui_message("Scan aborts")),
+                ("deadline", ui_message("Wait limits")), ("polled", ui_message("Cache settled")),
+                ("unverified", ui_message("Unverified returns")), ("cancelled", ui_message("Stopped waits")))]
+        else:
+            rows.append((ui_message("Scan outcomes"), ui_message("Not measured")))
     if include_monitor:
         rows += monitor_rows(found.get("monitor") or {})
     if include_priority:

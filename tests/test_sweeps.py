@@ -103,6 +103,15 @@ class Radio:
     def forget(self, interface):
         self.forgot = self.look(interface)[0]
 
+    def observe(self, interface):
+        state = self.look(interface)
+        endings = [0, 0]
+        if not self.silent and interface == IFACE:
+            for _, end, aborted in self.sweeps:
+                if end <= self.now[0]:
+                    endings[int(aborted)] += 1
+        return state, (0, *endings)
+
     def ready_in(self, interface):
         if self.silent or interface != IFACE or self.began() is None:
             return 0.0
@@ -854,6 +863,10 @@ class Told(wifi.ScanEvents):
             self.note(IFACE, kind)
             self.told += 1
         return super().look(interface)
+
+    def observe(self, interface):
+        self.look(interface)  # Advance the deterministic fake clock's queued events.
+        return super().observe(interface)
 
 
 def test_with_the_kernels_own_bookkeeping_each_sweep_follows_the_last_and_none_waits_for_the_limit(radio):

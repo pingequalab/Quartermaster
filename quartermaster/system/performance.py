@@ -10,7 +10,7 @@ import threading
 import time
 
 from quartermaster import __version__
-from quartermaster.system.scan_status import checked_failure
+from quartermaster.system.scan_status import SCAN_OUTCOMES, checked_failure
 
 MAX_RADIOS = 16
 MAX_BYTES = 64 * 1024
@@ -39,6 +39,9 @@ def channel_priority_snapshot(status):
     failure = checked_failure({"phase": status.get("failure_phase"), "category": status.get("failure_category")})
     if failure:
         out["failure_phase"], out["failure_category"] = failure["phase"], failure["category"]
+    if status.get("ordinary_restored") is True or status.get("reason") == \
+            "Popular channels unavailable; ordinary scans restored":
+        out["ordinary_restored"] = True
     return out
 
 
@@ -124,6 +127,12 @@ def _report(found):
             item = {}
             _numbers(radio, item, COUNTERS + ("sweeps", "scan_errors"),
                      ("sweep_seconds", "sweep_max", "processing_seconds"))
+            if "scan_outcomes" in radio:
+                outcomes = radio["scan_outcomes"]
+                if not isinstance(outcomes, dict) or any(key not in SCAN_OUTCOMES for key in outcomes):
+                    raise ValueError("Invalid scan outcomes")
+                item["scan_outcomes"] = {}
+                _numbers(outcomes, item["scan_outcomes"], SCAN_OUTCOMES)
             for key, pattern in (("name", r"(?:Radio [0-9]{1,2}|Monitor pool)"),
                                  ("driver", r"[A-Za-z0-9_-]{0,32}"),
                                  ("usb_id", r"(?:[0-9a-fA-F]{4}:[0-9a-fA-F]{4})?")):
@@ -289,11 +298,15 @@ class DrivePerformance:
                 radio[key] += counts.get(key, 0)
             radio["processing_seconds"] += max(0.0, seconds)
 
-    def sweep(self, adapter, seconds, success):
+    def sweep(self, adapter, seconds, success, *, outcome=None):
         with self.lock:
             if self.ended is not None:
                 return
             radio = self._radio(adapter)
+            if outcome in SCAN_OUTCOMES:
+                measured = radio.setdefault("scan_outcomes", {key: 0 for key in SCAN_OUTCOMES})
+                if success:
+                    measured[outcome] += 1
             if success:
                 radio["sweeps"] += 1
                 radio["sweep_seconds"] += max(0.0, seconds)
@@ -341,6 +354,9 @@ class DrivePerformance:
             now = self.clock() if self.ended is None else self.ended
             extra = max(0.0, now - self.gps_at) if self.gps_at is not None and not self.gps_ok else 0.0
             radios = [dict(r, bands=list(r["bands"])) for r in self.radios.values()]
+            for radio in radios:
+                if "scan_outcomes" in radio:
+                    radio["scan_outcomes"] = dict(radio["scan_outcomes"])
             return {"schema": 1, "version": __version__, "complete": self.ended is not None,
                     "seconds": max(0.0, now - self.started) if self.started is not None else 0.0,
                     "gps_missing_seconds": self.gps_missing + extra,

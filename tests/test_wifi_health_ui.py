@@ -44,7 +44,7 @@ def test_confirmed_inventory_block_overrides_stale_live_success(mode, block, exp
         adapter["wifi_health"] = health
         card = radio_card(screen, app, adapter)
         assert "detail" not in card and card["bands"] == adapter["bands"]
-        assert str(card["right"]) == "4 sweeps" and live["sweeps"] == 4
+        assert str(card["right"]) == "4 scan returns" and live["sweeps"] == 4
 
 
 @pytest.mark.parametrize("state,expected", [

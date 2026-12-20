@@ -4,7 +4,7 @@ import os
 import re
 
 from quartermaster.system.language import message as ui_message
-from quartermaster.system.language import join_messages
+from quartermaster.system.language import count_message, join_messages
 from quartermaster.aircraft import adsb, hackrf
 from quartermaster.lora import mesh, sx1262
 from quartermaster.nodes.esp32 import NOT_PLUGGED
@@ -94,9 +94,15 @@ class Hardware(Screen):
                 card.update(bands=(), detail=scan_error_words(wifi_health.words(adapter["wifi_health"])),
                             detail_color=AMBER, right="")
             elif live:
-                card["right"] = plural(live.get("sweeps") or 0, "sweep")
+                card["right"] = count_message(live.get("sweeps") or 0, "%d scan return", "%d scan returns")
                 if live.get("active_policy") in ("auto-highband", "popular-full", "popular-priority", "popular-pending"):
                     card["bands"] = live.get("active_bands", ())
+                if live.get("scan_outcome") == "aborted":
+                    card.update(detail=ui_message("Last scan aborted; any results kept"), detail_color=AMBER,
+                                bands=(), right="")
+                elif live.get("scan_outcome") == "deadline":
+                    card.update(detail=ui_message("Last scan wait expired; any results kept"), detail_color=AMBER,
+                                bands=(), right="")
             elif not adapter["bands"]:
                 card.update(detail=ui_message("No usable bands reported"), detail_color=AMBER, right="")
             if deep is not None and not card.get("detail"):
@@ -123,10 +129,12 @@ class Hardware(Screen):
             interface = priority.get("interface", "")
             interface = interface if isinstance(interface, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface) else ""
             active = priority.get("state") == "active"
+            explained = active or bool(priority.get("failure_phase")) or priority.get("reason") == \
+                "Preparing popular channels; ordinary scans continue"
             cards.append({"tag": "WIFI", "color": GOLD, "title": ui_message("Channel priority") +
                           (" · " + interface if interface else ""),
                           "right": phase_words(priority) if active else "",
-                          "detail": hardware_detail(priority) if active else state_words(priority.get("state")) if source else
+                          "detail": hardware_detail(priority) if source and explained else state_words(priority.get("state")) if source else
                                     ui_message("Starts with the next wardrive or Recon."),
                           "detail_color": GOLD if active else AMBER if source else MUTED})
         shown = {a["interface"] for a in app.hw.adapters}
