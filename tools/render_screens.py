@@ -422,6 +422,7 @@ def scout_status_pages(app, shot):
     """Sample status only: rendering these pages never calls the GPIO backend."""
     if not app.cardputer:
         return
+    from quartermaster.nodes import scout_gpio as scout_backend
     from quartermaster.nodes.scout_gpio import Status
     from quartermaster.ui.node_screen import NodeMenu
     from quartermaster.ui.scout_gpio import LastCheck, ScoutGPIO, ScoutMenu
@@ -432,9 +433,12 @@ def scout_status_pages(app, shot):
     original_fix = app.gps.fix
     original_presence = getattr(app, "_scout_gpio_presence", None)
     original_check = getattr(app, "_scout_gpio_last_check", None)
+    original_configured = scout_backend.configured
     depth = len(app.stack)
     try:
         # Explicit sample binding only. No sysfs or UART query is needed for these pictures.
+        # Slow renders may outlive the UI cache; its refresh must keep the same sample setup.
+        scout_backend.configured = lambda *, cardputer: cardputer is True
         app._scout_gpio_presence = (time.monotonic(), True)
         app._scout_gpio_last_check = None
         app.push(ScoutMenu())
@@ -461,6 +465,7 @@ def scout_status_pages(app, shot):
         app.push(page)
         shot("scout-gpio-unavailable")
     finally:
+        scout_backend.configured = original_configured
         app.gps.fix = original_fix
         app._scout_gpio_presence = original_presence
         app._scout_gpio_last_check = original_check
@@ -472,6 +477,7 @@ def scout_managed_pages(app, shot):
     """Rendered examples of the opt-in GPIO UI; never create a transport or radio worker."""
     if not app.cardputer:
         return
+    from quartermaster.nodes import scout_gpio as scout_backend
     from quartermaster.nodes.scout_managed import FirmwareProfile
     from quartermaster.ui import scout_gpio
     from quartermaster.ui.scout_link import ScoutLink, ScoutLinkStatus
@@ -480,6 +486,7 @@ def scout_managed_pages(app, shot):
     saved = {name: getattr(manager, name) for name in ("node", "known", "found", "hub")}
     profile = app._scout_profile
     presence = getattr(app, "_scout_gpio_presence", None)
+    configured = scout_backend.configured
     recovery_required = scout_gpio.recovery_required
     sample = manager.node("aabbccddeeff")
     sample.update(name="Scout Cap", board="scout-c5", configured=True, connected=True, ready=True,
@@ -490,6 +497,7 @@ def scout_managed_pages(app, shot):
                   transport_status={"sampled_at": time.monotonic(), "queued": 0, "capacity_refusals": 0,
                                     "abandoned": 0, "invalid": 0, "unplaced": 0, "rejected": 0, "reset_reason": 1})
     try:
+        scout_backend.configured = lambda *, cardputer: cardputer is True
         app._scout_profile = FirmwareProfile("1.3.2-scout-gpio-exp.3", accepted=True, baudrate=38400,
                                             clock_rate_error_ppm=10000, allow_historical_placement=True)
         app._scout_gpio_presence = (time.monotonic(), True)
@@ -513,6 +521,7 @@ def scout_managed_pages(app, shot):
         app.push(ScoutLink())
         shot("scout-recover")
     finally:
+        scout_backend.configured = configured
         scout_gpio.recovery_required = recovery_required
         while len(app.stack) > depth:
             app.pop()
