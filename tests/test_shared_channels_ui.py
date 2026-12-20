@@ -42,7 +42,7 @@ def test_pending_shared_phases_do_not_claim_committed_work(phase, label):
 @pytest.mark.parametrize("change", [
     {"state": "pending"}, {"state": "failed"}, {"phase": "settling"},
     {"uncovered_channels": 1}, {"uncovered_channels": False}, {"uncovered_channels": "0"},
-    {"participant_count": 0}, {"participant_count": 33}, {"participant_count": True},
+    {"participant_count": 0, "fixed_participant_count": 0}, {"participant_count": 33}, {"participant_count": True},
     {"fixed_participant_count": 33}, {"fixed_participant_count": True},
     {"generation": 0}, {"generation": True}, {"generation": 2 ** 31},
     {"independent_participant_count": True}, {"independent_participant_count": 65},
@@ -206,6 +206,7 @@ def test_shared_radio_badges_describe_pinned_work_not_adapter_capabilities(tmp_p
 
 
 @pytest.mark.parametrize("phase,label", [("preparing", "Preparing shared scans"),
+                                        ("recovering", "Reassigning channels"),
                                         ("restoring", "Restoring radio ownership")])
 @pytest.mark.parametrize("policy", ["shared-pending", "shared-waiting"])
 def test_waiting_radio_uses_the_current_shared_handover_phase(tmp_path, phase, label, policy):

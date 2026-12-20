@@ -276,7 +276,8 @@ class Recon:
         with self._scan_policy_lock:
             if self._stop.is_set():
                 return []
-            if self._selected_scans is None and any("scan_selection" in a for a in adapters):
+            if self._selected_scans is None and any("scan_selection" in a and not selected_scan.shared_owned(a)
+                                                    for a in adapters):
                 self._selected_scans = selected_scan.Selections()
             result = self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
             if self._popular_channels is not None:

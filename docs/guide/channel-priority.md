@@ -15,7 +15,9 @@ exclusive channels to it. See [how the two-USB policy works](#full--popular-with
 **Share channels** is a different optional policy. It assigns exact frequency shares to eligible USB radios
 and verified local native nodes, including a configured Scout Cap scanner on CardputerZero. It waits for
 replacement work to be accepted before reducing an old share. Preparation and handoff can temporarily
-overlap; unsupported or independently configured receivers keep their existing behavior. See
+overlap; unsupported or wireless receivers keep their existing independent behavior. Saved USB band
+choices remain hard limits within the shared plan. It supports zero, one or several USB adapters and does
+not require two matching tri-band adapters. See [Share channels](#share-channels) below and
 [shared channel assignments](../design/shared-channels.md) for eligibility, status meanings and limits.
 
 ## Enable it or return to Auto
@@ -30,11 +32,11 @@ overlap; unsupported or independently configured receivers keep their existing b
 4. Start Wardrive or Recon. Open **Hardware** to see the selected interface and its actual policy status.
 5. To restore the usual behavior, stop and save, then change **Channel priority** back to **Auto**.
 
-An eligible adapter must be on USB, disconnected from a network, selected for scanning, and supported by the
-radio helper. The selection is stable for that session and prefers a tri-band adapter when one is available.
-The built-in Wi-Fi is not selected for this role. Other USB adapters keep their ordinary path or their explicit
-band selections. Bluetooth, Scout Cap, its GPS connection, other nodes, ADS-B and LoRa keep their existing
-scan and recording paths.
+For **Popular + full sweeps**, an eligible adapter must be on USB, disconnected from a network, selected for
+scanning, and supported by the radio helper. Its selection is stable for that session and prefers a tri-band
+adapter when one is available. The built-in Wi-Fi is not selected for this role. Other USB adapters keep their
+ordinary path or their explicit band selections. This single-adapter policy leaves Bluetooth, Scout Cap,
+its GPS connection, other nodes, ADS-B and LoRa on their existing scan and recording paths.
 
 For **Popular + full sweeps**, with only one eligible USB adapter, that adapter can run the experiment.
 With two, only one uses priority
@@ -42,6 +44,55 @@ sweeps. This feature does not automatically restrict either adapter to 5 and 6 G
 choose an [explicit band subset](wifi-adapters.md#automatic-wi-fi-and-radio-choices), that selection remains
 a hard limit for both its priority and full sweeps. The current driver capabilities and regulatory channel
 permissions are also respected.
+
+## Share channels
+
+Choose this policy to divide permitted Wi-Fi channels among the receivers that can scan them. It does not
+force each receiver to scan a whole band. For example, two USB adapters can both show **5 + 6 GHz** while
+their exact channel shares are different. Scout can take part in the same allocation through its existing
+CardputerZero top-connector connection, with its own USB socket empty while seated.
+
+Each assignment respects the receiver's actual supported frequencies and its saved band selection. A
+dual-band USB adapter can share 2.4 and 5 GHz work with a tri-band adapter, but cannot be assigned 6 GHz.
+A USB adapter selected for **5 GHz only** stays within 5 GHz during preparation, sharing and recovery.
+Disabled adapters are excluded. The built-in Wi-Fi remains under ordinary NetworkManager control for
+scanning and internet access. Fresh matching completions are required before its ordinary coverage can
+remove duplicate work from the other receivers.
+
+The policy also works with stock hardware and Scout without USB Wi-Fi. When the built-in 2.4 GHz scan has
+fresh completion evidence, Scout can concentrate on the permitted 5 GHz work. Without that evidence,
+Scout remains eligible for 2.4 GHz if its saved Wi-Fi bands include it. Stock hardware alone retains its
+ordinary scan behavior; selecting Share channels cannot create another radio or add a supported band.
+
+When recent local history supplies usable popular-channel evidence, those frequencies go to an eligible
+capable USB adapter instead of Scout or another node. If no USB adapter can scan a particular frequency,
+a capable node can cover it. This rule does not omit the remaining channels, and there is no fixed list
+claiming that particular 5 GHz channels are universally popular. Without usable history, the normal
+capability-based allocation continues. This is different from **Popular + full sweeps**, which revisits a
+smaller channel list between full sweeps.
+
+Only verified supported local nodes participate in exact assignments. Wireless, unsupported or unverified
+nodes keep their independent behavior and can overlap shared work. The Hardware status distinguishes
+shared participants from independent receivers; it must not imply a complete partition across every radio
+when that evidence is unavailable.
+
+Removing or reconnecting an adapter changes the plan automatically. Surviving receivers first expand
+within their permitted bands, then reduce their shares only after replacement work has fresh matching
+receipts. Returning hardware must qualify again; a remembered identity alone is insufficient. Temporary
+overlap is expected during this handoff. If no remaining receiver supports a missing frequency, Hardware
+shows **Some channels unavailable** and its unassigned count while reachable work continues. A failed
+receiver has bounded recovery attempts, so repeated errors cannot create an unlimited reacquisition loop.
+Ownership cleanup must finish before retrying or restoring another scan owner.
+
+Wi-Fi assignment does not partition Bluetooth channels. Scout's saved Bluetooth option, the host Bluetooth
+controller, GPS, ADS-B and LoRa retain their existing roles. A Scout C5 link failure does not imply that
+the separate GPS connection has failed.
+
+See the [hardware-combination examples](../design/shared-channels.md#hardware-combinations),
+[handoff order](../design/shared-channels.md#handoff-order) and
+[failure and cleanup behavior](../design/shared-channels.md#failure-and-cleanup) before testing adapter
+removal or reconnection. A confirmed assignment means the requested plan was accepted or completed. It
+does not mean a receiver continuously listens to every channel, or that all nearby networks were heard.
 
 ## Full + popular with two USB adapters
 

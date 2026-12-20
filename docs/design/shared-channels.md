@@ -24,9 +24,12 @@ this policy to Auto.
 | Display | Meaning |
 | --- | --- |
 | Preparing shared scans | Checking eligible receivers and their owned request paths. |
+| Reassigning channels | The available receivers changed; replacement work is being prepared. |
 | Expanding coverage | Existing work is retained while replacement receivers accept additional work. |
 | Applying channel shares | Final reductions have been proposed; their receipts are still being checked. |
 | Channels shared | Eligible participants have confirmed the final plan, with no unassigned target channels. |
+| Some channels unavailable | The settled plan assigns reachable work, but no eligible participant can cover every target frequency. The detail shows the unassigned count. |
+| Scanning, with an internal-radio count | Only fresh ordinary internal coverage is participating; no extra USB or node channel share is claimed. |
 | Some radios scan independently | Eligible participants share their work, but other receivers remain independent and can overlap. |
 | Independent radio status unknown | The current independent-radio inventory could not be confirmed. This is not a claim that every radio has a separate channel set. |
 | Restoring radio ownership | Cleanup is pending; ordinary USB requests are not yet permitted on an uncertain lease. |
@@ -40,13 +43,14 @@ that two adapters are repeating the same channel share. A radio with **No channe
 
 | Participant | Role in shared scanning |
 | --- | --- |
-| Eligible USB Wi-Fi adapter on Auto | Owned managed-mode requests for its exact frequency share. Current driver and regulatory capabilities remain the upper limit. |
-| Built-in 2.4 GHz Wi-Fi included in the scan inventory | Ordinary NetworkManager scanning and internet access continue. Only fresh matching ordinary scan completions justify assigning its 2.4 GHz work away from other participants. |
+| Eligible USB Wi-Fi adapter | Owned managed-mode requests for its exact frequency share. Current driver capabilities, legal frequencies and the saved per-adapter band choice are hard limits. |
+| Built-in Wi-Fi included in the scan inventory | Ordinary NetworkManager scanning and internet access continue. Only fresh matching ordinary scan completions justify assigning its covered frequencies away from other participants. |
 | Verified supported local Quartermaster node | Receives an exact channel plan within its country, capabilities and saved band preference. A fresh status report and matching command acknowledgements establish its current assignment. |
 | Scout Cap scanner | Participates as a local native node through its existing verified GPIO connection on CardputerZero only. Its separate GPS connection is unchanged. |
 | Hub | Relays nodes and is not itself a scanning participant. |
 | Wireless, unsupported or unverified node | Keeps its existing independent behavior. Its presence is not evidence that USB work can be removed. |
-| Adapter with an explicit per-adapter band choice | Keeps that choice and its existing ownership path. Shared mode does not silently replace it with Auto. |
+| USB adapter with an explicit per-adapter band choice | Participates within the selected bands, using one shared scan owner. A 5 GHz choice never becomes a 2.4 or 6 GHz request during preparation or recovery. |
+| Disabled adapter | Does not receive shared scan work. |
 
 Sharing applies to participating receivers. Independent receivers can still overlap their work. The UI must
 not turn an incomplete assignment, pending cleanup or independent coverage into an unconditional claim
@@ -57,6 +61,34 @@ An adapter that is connected to a network or carrying the default route is not t
 automatic-connection guard prevents eligible USB scanners from joining saved networks during an activity
 and restores only the state it actually changed when ownership ends.
 
+## Hardware combinations
+
+The policy does not require two USB adapters, and it does not assume that all radios are tri-band. The
+examples below describe eligible frequencies after current user selections and regulatory limits have
+been applied. A configured band is an allowed set, not a promise that every radio will scan that whole
+band after work is divided.
+
+| Configuration | Expected division of work |
+| --- | --- |
+| Stock CardputerZero only | Its built-in Wi-Fi keeps ordinary scans. There is no extra receiver to accelerate or divide that work. |
+| Stock CardputerZero and Scout, no USB Wi-Fi | Fresh built-in 2.4 GHz completions can leave Scout the permitted 5 GHz work. Without that fresh evidence, Scout remains eligible for 2.4 GHz too if its saved selection permits it. |
+| Stock and one dual-band USB adapter | The USB adapter can take the remaining permitted 2.4 and 5 GHz work. Neither radio acquires 6 GHz capability through software. |
+| Stock and one tri-band USB adapter | The USB adapter can cover permitted 5 and 6 GHz frequencies while fresh built-in coverage accounts for 2.4 GHz. If the built-in evidence expires, its frequencies need replacement work. |
+| Stock, one USB adapter and Scout | The USB adapter and Scout split only frequencies each can perform. Only a capable USB adapter can take 6 GHz. |
+| Stock, mixed dual-band and tri-band USB adapters | Both USB adapters participate. Frequencies available only to the tri-band adapter stay with it; overlapping capabilities can be divided. |
+| Stock, two tri-band USB adapters and Scout | Both USB adapters and Scout share the permitted target. Two radios can have the same band labels while receiving different channels. |
+| Multiple verified local nodes, with or without USB adapters | Each supported local node receives an exact share within its own capabilities and saved Wi-Fi bands. Unsupported or wireless nodes remain independent. |
+
+The built-in radio's ordinary scan is indivisible. Quartermaster cannot assign it just channels 1, 6 and
+11 while leaving its other channels exclusively to Scout without changing that ordinary scan path.
+Instead, a fresh matching completion can account for its whole permitted request. An additional
+independent internal radio may overlap that work and is reported as independent.
+
+If Scout is set to 2.4 + 5 GHz with Bluetooth enabled, the Wi-Fi allocator can assign either permitted
+Wi-Fi band. It preserves the separate Bluetooth setting, including when Scout receives no Wi-Fi channels.
+This does not divide Bluetooth channels among receivers or promise simultaneous Wi-Fi and Bluetooth
+reception from a chip with a shared radio. GPS keeps its existing connection and lifecycle.
+
 ## Allocation
 
 `quartermaster/radio/work_plan.py` calculates a bounded deterministic proposal. Each radio supplies enabled
@@ -64,6 +96,11 @@ frequencies, an estimated channel cost and an overhead. Frequencies with fewer c
 assigned first, so work such as 6 GHz is not accidentally left to a receiver that cannot perform it. The
 remaining work goes to a capable receiver with the lowest projected load. Stable identities break ties;
 interface names such as `wlan1` are not permanent hardware identities.
+
+The USB input is the intersection of hardware-supported frequencies, currently enabled legal frequencies
+and the saved adapter band choice. Node inputs also respect their chip capabilities, country and saved
+Wi-Fi selection. One scan owner applies each USB share; explicit band choices do not create a second
+helper lease alongside sharing. Bluetooth choices are not inputs to Wi-Fi channel ownership.
 
 USB cost estimates come from completed owned requests. The initial node estimate is conservative and is
 not a measured hardware benchmark. The allocator minimizes estimated workload with a greedy method; it
@@ -73,6 +110,40 @@ movement of work between radios. An empty assignment means idle, never an unrest
 The required frequency set is explicit. Losing a radio cannot silently shrink that target and make an
 incomplete plan appear complete. Frequencies with no remaining eligible receiver are reported as
 unassigned. Disabled channels are never re-enabled by the planner.
+
+An incomplete plan still assigns every reachable frequency. For example, if the only 6 GHz adapter is
+removed, the remaining eligible radios can continue sharing their permitted 2.4 and 5 GHz work while the
+unavailable 6 GHz channels remain visible. Returning a capable adapter can restore that coverage. A newly
+observed legal or selected-band scope for a known present source replaces that source's former scope;
+physical absence retains its missing coverage. Starting a new activity builds a new target from the
+current settings. Frequencies no longer permitted on a radio must not be requested as recovery.
+Live radio-assignment edits are blocked during the activity. A source filtered out before discovery is not
+treated as permission to erase its previously required frequencies from a running plan; restart the
+activity after changing enabled sources so the new target reflects that choice.
+
+## Learned popular channels
+
+Sharing reuses the existing bounded local channel-history profile. When a fresh usable profile identifies
+popular frequencies, a capable eligible USB adapter receives those frequencies instead of Scout or
+another local node. This ownership rule takes precedence over keeping a previous node assignment or
+estimating that the node is faster. Other frequencies are still allocated; this is not a popular-only scan.
+
+The rule applies separately to each frequency. A USB adapter restricted to 6 GHz cannot take a learned
+5 GHz frequency away from Scout. If no eligible USB adapter supports a popular frequency, Scout or another
+capable local node can receive it. Stock-plus-Scout users therefore do not lose those channels. Fresh
+indivisible built-in coverage takes precedence, so a covered 2.4 GHz frequency is not deliberately
+duplicated on USB just because it appears in the profile.
+
+There is no hard-coded list claiming that particular 5 GHz channels are always popular. The existing
+profile chooses up to three frequencies per band from recent completed recordings, with its existing
+fallback for a band without a learned score. The history reader works in the background with bounded
+resources; allocation callbacks do not read recording files. Without usable recent history, sharing
+continues with the deterministic capability-based split. It does not claim to have learned busy channels.
+See [where channel history comes from](../guide/channel-priority.md#where-the-channel-history-comes-from).
+
+If the background profile becomes available after sharing starts, or its usable preference changes, the
+new preference enters through another staged handoff. Existing healthy USB leases remain open; the
+history result does not justify an immediate unconfirmed reduction of a node's work.
 
 ## Handoff order
 
@@ -95,6 +166,9 @@ still interrupt reception; no scheduling algorithm can recover a transmission th
 The scanner pins its effective request and callback before a scan begins. Discovery cannot relabel an old
 completion as evidence for a replacement adapter or a newer assignment. Stop, another recording, a changed
 node identity, a different country or a changed capability set invalidates the relevant generation.
+Remembering a native node's target scope uses a separate stable source identifier. A reconnect can revise
+that known source's legal or selected frequencies, but receipts continue to use the new connection
+identity. The stable source identifier cannot make an old connection's status qualify a replacement.
 
 ## Node receipts and ownership
 
@@ -121,13 +195,48 @@ before its presence can reduce USB work again. Recovery does not reset GPS or mo
 ## Failure and cleanup
 
 Aborted, timed-out, cancelled or unverified requests are not successful ownership receipts. A stale
-receipt, changed participant or failed handoff returns the policy to its guarded fallback. USB ordinary
-requests cannot resume while their helper lease still has uncertain ownership. Confirmed restoration is
-shown only after the existing cleanup receipt allows it.
+receipt cannot continue justifying a reduced share after the latest request failed. The coordinator
+distinguishes a changed set of receivers from a terminal ownership or handoff failure.
 
-Fallback is bounded and visible. It does not change the saved Channel priority choice, and does not
-repeatedly reacquire a failing adapter during the same activity. Stop and start a new activity to try
-sharing again. Other radios and recording sources keep their own lifecycle.
+When a USB adapter disappears, or a native node loses its usable running receipt, a new assignment
+generation invalidates the old callbacks. Surviving ready USB workers expand within their permitted
+bands. Native overrides are released when their participants change, and survivors return through the
+ordinary node planner before a fresh ticket stages replacement work. A restored Scout connection has a
+new link identity and must qualify again. Its old acknowledgements cannot establish the new connection's
+share, even when the visible node name stays the same.
+
+Newly attached and returning receivers enter through qualification and the same expansion-before-reduction
+handoff. Sharing can resume during the current activity; a normal hardware removal does not permanently
+retire the policy for that recording. Surviving work can settle into a degraded plan if a required band
+has no remaining eligible hardware. Reconnection can fill that gap once fresh requests succeed.
+
+The runtime limits repeated failures instead of repeatedly acquiring the same broken USB connection:
+
+- A failed USB connection instance is temporarily quarantined while other eligible radios take over its
+  work. A retry is eligible after a five-second delay for the first failure and a ten-second delay for the
+  second failure, only after the previous lease has been restored. It must complete qualification again.
+- A genuinely new USB connection instance also enters through restoration and qualification. Reusing an
+  interface name does not reuse its receipts or reset the physical radio's failure history. Three failures
+  for the same physical radio identity stop further shared attempts for that radio until a new activity.
+- A native node with stale sharing evidence is excluded until fresh accepted ordinary-plan status permits
+  it to qualify again. Repeated ticket-renewal failures are bounded to three for the same native identity
+  and settings context; exhausting that bound retires the sharing policy for the activity.
+- Qualification and expansion have a 120-second software deadline. Receivers that fail to qualify can be
+  excluded and retried within the same bounds. Uncertain ownership restoration or a failed final handoff
+  can cause terminal fallback. This deadline is not a promised recovery time or a scan dwell setting.
+
+Ownership cleanup is a barrier, not a success assumption. USB ordinary requests cannot resume while a
+helper lease has uncertain ownership, and a replacement interface on that PHY cannot acquire a second
+lease. Confirmed restoration is shown only after cleanup provides the required evidence. A terminal
+fallback can restore ordinary scans for Auto participants. Explicitly restricted participants return to
+the separate selected-band owner only after complete restoration; pending or late shared workers pause
+rather than silently request channels outside their selected bands. Stop and start a new activity to try
+a terminally failed sharing policy again.
+
+None of these transitions rewrites the saved Channel priority, adapter bands or monitor preference.
+Stop and a different recording owner prevent further acquisition or late plan commits. The runtime also
+bounds participant and failure-history storage so repeated re-enumeration cannot accumulate unlimited
+state. Other radios and recording sources keep their own lifecycle.
 
 Idle shared participants do not generate fake completed sweeps, empty recording batches or radio errors.
 They wait briefly and cancelably so an empty share cannot become a busy loop. GPS and Bluetooth placement,

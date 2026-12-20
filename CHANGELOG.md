@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.12~rc2
+
+- **Adaptive shared channel assignments.** Extend the optional Share channels policy to include each eligible USB adapter's selected bands as constraints, with one scan owner per adapter. Automatically rebuild assignments when supported USB radios or verified local scanner nodes arrive, disappear or return. Stock hardware, stock hardware with Scout and no USB Wi-Fi, single USB, mixed-band and multiple-radio setups retain their supported coverage. Ordinary Auto and saved defaults remain unchanged.
+- Keep healthy radios available during reassignment. Expand their work and require fresh matching completion evidence before reducing shares. Retry a failed USB participant only after ownership restoration, with bounded backoff and a per-radio failure budget across allocation generations. Stop and uncertain ownership remain barriers. Report channels that no remaining eligible receiver can cover instead of claiming complete coverage.
+- Prefer eligible USB receivers for popular frequencies identified by the existing bounded local history reader. Without usable history, use capability-aware sharing without inventing popularity scores. Scout and other eligible local nodes can cover those frequencies when no suitable USB receiver is available. Fresh internal-radio scan evidence retains its indivisible coverage; Bluetooth, GPS, internet access and regulatory limits are preserved.
+- Require a fresh node ticket after a removed or recovered connection. Ignore a departed node link's late PLAN rejection so it cannot invalidate its replacement. Temporary overlap during preparation and handoff remains intentional; unsupported or wireless receivers can still scan independently and are reported separately.
+- Show reassignment, paused radios and missing channel coverage in Hardware and Diagnostics, with labels in each existing language pack. The new mode does not activate on installation. Software tests do not establish faster RF coverage or guarantee that every network will be received; physical mixed-radio and long-drive validation remain necessary.
+
 ## 1.5.12~rc1
 
 - **One-action saved upload batches.** Upload all saved records the current eligible files and configured destinations in the local upload ledger. Accepted WDGWars jobs no longer prevent later files from being submitted. Manual batches continue through processing, bounded retries and app restarts without admitting recordings saved after the request. Stored job IDs and confirmed multipart progress are retained. Upload this log now scopes the manual request to that log. Active recordings and local records without GPS remain excluded.

@@ -53,10 +53,28 @@ def test_scout_recovery_invalidates_old_shares_and_requires_new_running_receipts
         assert [record["bssid"] for record in received].count("02:00:00:00:00:01") == 1
         host.now = device.clock()
         host.subject._tick()
-        assert host.subject.retired and host.subject.status["state"] != "active"
-        pump(manager, device, count=60)
+        assert not host.subject.retired
+        assert host.subject.generation > generation
+        assert before["participant_id"] not in host.subject.node_targets
+        assert all(member.current == member.fingerprint[5] for member in host.subject.members.values())
+        # The fresh transport first resumes its ordinary plan. Reallocation
+        # must then obtain current control/status replies for this identity,
+        # expand replacement USB work, and commit a new exact node share.
+        for _ in range(100):
+            pump(manager, device, count=10)
+            host.now = device.clock()
+            host.cycle()
+            host.subject._tick()
+            if host.subject.status["state"] == "active":
+                break
+        assert_partition(host.subject, ALL_WIFI)
         fresh = manager.channel_participants(owner)[0]
-        assert fresh["operational_claim"] and fresh["share_phase"] == ""
+        assert fresh["operational_claim"] and fresh["share_phase"] == "committed"
+        assert fresh["participant_id"] == current["participant_id"]
+        assert fresh["participant_id"] != before["participant_id"]
+        assert host.subject.ticket is not ticket
+        assert manager.configured == configured
+        assert (manager.gps_source, manager.top_real, manager.top_reserved) == gps_state
         assert manager.active_count(owner) == 1
         assert [record["bssid"] for record in received].count("02:00:00:00:00:01") == 1
     finally:

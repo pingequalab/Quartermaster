@@ -30,8 +30,9 @@ def test_shared_fixtures_render_real_device_dimensions_and_restore_state(tmp_pat
 
     try:
         render_screens.shared_screens(app, shot)
-        assert tuple(shots) == ("shared-preparing", "shared-active", "shared-recovering", "shared-fallback")
-        assert len({image.tobytes() for image in shots.values()}) == 4
+        assert tuple(shots) == ("shared-preparing", "shared-active", "shared-reassigning", "shared-degraded",
+                                "shared-recovering", "shared-fallback")
+        assert len({image.tobytes() for image in shots.values()}) == 6
         assert app.cfg == cfg and app.hw.adapters is adapters and tuple(app.stack) == stack
         assert (app.recon.state, app.recon.radio_status, app.recon._channel_priority_status) == (
             state, radio_status, priority_status)

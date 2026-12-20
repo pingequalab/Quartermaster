@@ -46,6 +46,7 @@ class _Radio:
     frequencies: frozenset
     costs: Mapping
     overhead: float
+    kind: str
 
 
 def _number(value, *, minimum=0.0, maximum=None):
@@ -88,6 +89,9 @@ def _radios(values):
         seen.add(identity)
         try:
             freqs = _frequencies(item.get("freqs"))
+            kind = item.get("kind", "generic")
+            if type(kind) is not str or kind not in ("generic", "usb", "node"):
+                raise ValueError("Invalid participant kind")
             channel = _number(item.get("channel_ms", 100.0), minimum=0.1, maximum=MAX_COST_MS)
             overhead = _number(item.get("overhead_ms", 0.0), maximum=MAX_COST_MS)
             estimates = item.get("costs_ms", {})
@@ -103,7 +107,7 @@ def _radios(values):
             continue
         if freqs:
             found[identity] = _Radio(identity, freqs,
-                                     MappingProxyType({freq: costs.get(freq, channel) for freq in freqs}), overhead)
+                                     MappingProxyType({freq: costs.get(freq, channel) for freq in freqs}), overhead, kind)
     return {identity: found[identity] for identity in sorted(found) if identity not in duplicates}
 
 
@@ -144,17 +148,29 @@ def _previous(value):
     return {freq: owner for freq, owner in owners.items() if freq not in ambiguous}
 
 
-def allocate(radios, *, required=None, fixed=(), previous=None, now=0.0):
+def allocate(radios, *, required=None, fixed=(), previous=None, popular=(), now=0.0):
     """Return exact frequency shares and any work no eligible participant can do.
 
     Radios contain ``radio_id``, enabled ``freqs``, optional positive per-channel
     ``channel_ms`` (default 100), ``costs_ms`` overrides and ``overhead_ms`` paid
-    once for a nonempty sweep. Identity, not discovery order, breaks ties.
+    once for a nonempty sweep. ``kind`` is ``usb``, ``node`` or the compatible
+    default ``generic``. Identity, not discovery order, breaks ties.
+
+    ``popular`` is a bounded set of frequencies supplied by the caller's
+    popularity policy. A popular frequency belongs to a capable USB worker
+    whenever one is eligible, regardless of node cost or its previous share.
+    Without a capable USB worker, any capable participant may own it. Fresh
+    fixed coverage takes precedence because an ordinary internal radio cannot
+    omit its individual channels. This is ownership preference, not a faster
+    dwell time or a claim that every popular channel is heard continuously.
 
     Production callers should pass ``required`` explicitly so a failed or
     missing participant cannot make its exclusive frequencies disappear. With
     None, the target is the union of the valid radios' capabilities. The target
-    is never enlarged by fixed reports or previous plans.
+    is never enlarged by fixed reports, popular frequencies or previous plans.
+    Preserve that target when hardware disappears; revise it explicitly when
+    the legal or user-enabled policy changes. An incomplete plan still assigns
+    every reachable frequency and reports the remainder in ``uncovered``.
 
     Fixed reports contain ``freqs``, ``trusted: True``, ``checked_at`` and ``ttl``
     in the same monotonic-clock domain as ``now``. They expire at the TTL and
@@ -166,6 +182,7 @@ def allocate(radios, *, required=None, fixed=(), previous=None, now=0.0):
     scanning. Empty shares mean idle participants, never an unrestricted scan.
     """
     now = _number(now)
+    popular = _frequencies(popular)
     workers = _radios(radios)
     target = (_frequencies(required) if required is not None else
               frozenset(freq for radio in workers.values() for freq in radio.frequencies))
@@ -177,6 +194,10 @@ def allocate(radios, *, required=None, fixed=(), previous=None, now=0.0):
     loads = dict.fromkeys(workers, 0.0)
     capable = {freq: tuple(identity for identity, radio in workers.items() if freq in radio.frequencies)
                for freq in target - covered}
+    for freq in popular.intersection(capable):
+        preferred = tuple(identity for identity in capable[freq] if workers[identity].kind == "usb")
+        if preferred:
+            capable[freq] = preferred
     uncovered = tuple(sorted(freq for freq, identities in capable.items() if not identities))
     # Assign scarce channels before flexible ones, then expensive work first.
     # It avoids giving a tri-band radio flexible work before its sole 6 GHz job.

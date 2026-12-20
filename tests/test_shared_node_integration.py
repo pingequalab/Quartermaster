@@ -127,6 +127,8 @@ def test_two_usb_plus_scout_five_ghz_converge_to_disjoint_complete_work(system):
 @pytest.mark.parametrize("fault", ["disconnect", "stale"])
 def test_node_loss_restores_full_work_without_false_confirmed_state(system, fault):
     system.settle()
+    ticket, generation = system.host.subject.ticket, system.host.subject.generation
+    previous = system.manager.channel_participants(system.owner)[0]
     if fault == "disconnect":
         link = system.manager.links[TWO]
         link.closed = True
@@ -134,8 +136,21 @@ def test_node_loss_restores_full_work_without_false_confirmed_state(system, faul
     else:
         system.clock.now += STATUS_SECONDS + .1
     system.cycle(node_status=False)
-    assert system.host.subject.retired and system.host.subject.status["state"] != "active"
-    assert system.manager._shared_channels.ticket is None
+    assert not system.host.subject.retired
+    assert system.host.subject.generation > generation
+    assert not system.manager.commit_channel_shares(ticket, generation, ALL_WIFI)
+    # Missing/stale node ownership cannot survive an epoch change. Any
+    # immediately confirmed layout must be backed by replacement USB work.
+    if system.host.subject.status["state"] == "active":
+        assert_partition(system.host.subject, ALL_WIFI)
+        assert previous["participant_id"] not in system.host.subject.node_targets
+    system.settle()
+    assert_partition(system.host.subject, ALL_WIFI)
+    if fault == "disconnect":
+        assert system.host.subject.ticket is not ticket
+        assert system.host.subject.status["node_participant_count"] == 0
+    else:
+        assert system.host.subject.status["node_participant_count"] == 1
 
 
 def test_stop_and_new_recording_fence_old_channel_commit(system):
@@ -162,8 +177,63 @@ def test_new_native_node_is_added_before_current_receivers_reduce_work(system):
     assert system.host.subject.status["node_participant_count"] == 2
 
 
+def test_removing_all_usb_restores_scout_coverage_and_replug_rebalances(system):
+    system.settle()
+    ticket, generation = system.host.subject.ticket, system.host.subject.generation
+    scout = system.manager.channel_participants(system.owner)[0]
+    system.host.adapters = [item for item in system.host.adapters if item.get("external") is False]
+    system.settle()
+    restored = system.manager.channel_participants(system.owner)[0]
+    assert not system.host.subject.retired
+    assert system.host.subject.status["uncovered_channels"] == 3
+    assert restored["frequencies"] == restored["legal_frequencies"]
+    assert restored["operational_claim"]
+    assert not system.manager.commit_channel_shares(ticket, generation, ALL_WIFI)
+    assert system.manager.configured[0]["wifi_band"] == "5"
+    system.host.adapters.append(adapter(1))
+    system.settle()
+    assert_partition(system.host.subject, ALL_WIFI)
+    current = system.manager.channel_participants(system.owner)[0]
+    assert current["participant_id"] == scout["participant_id"]
+    assert current["share_phase"] == "committed" and current["operational_claim"]
+
+
+def test_stock_plus_scout_without_usb_uses_configured_band_and_fresh_receipts(system):
+    system.host.adapters = [item for item in system.host.adapters if item.get("external") is False]
+    system.settle()
+    expected = tuple(frequency(item) for item in planner.channels("US"))
+    assert_partition(system.host.subject, expected)
+    row = system.manager.channel_participants(system.owner)[0]
+    assert row["frequencies"] == row["legal_frequencies"]
+    assert row["operational_claim"] and row["share_phase"] == "committed"
+    assert system.host.subject.status["usb_participant_count"] == 0
+    assert system.host.subject.status["node_participant_count"] == 1
+    assert system.manager.configured[0]["wifi_band"] == "5"
+
+
+def test_recovered_saved_scout_replaces_old_band_scope_without_inheriting_receipts(system):
+    system.host.adapters = [item for item in system.host.adapters if item.get("external") is False]
+    system.settle()
+    previous = system.manager.channel_participants(system.owner)[0]
+    old = system.manager.links[TWO]
+    old.closed = True
+    system.manager.closed(old)
+    system.manager.set_wifi_band(TWO, "2.4")
+    install_node(system.manager, TWO, scout=True)
+    changed = system.manager.channel_participants(system.owner)[0]
+    assert changed["source_id"] == previous["source_id"]
+    assert changed["participant_id"] != previous["participant_id"]
+    assert not changed["operational_claim"]
+    system.settle()
+    expected = tuple(frequency(item) for item in planner.channels("US") if item[0] == "2.4")
+    assert_partition(system.host.subject, expected)
+    assert system.host.subject.required == expected and system.host.subject.uncovered == ()
+    assert system.manager.configured[0]["wifi_band"] == "2.4"
+
+
 def test_recovered_scout_cannot_inherit_the_old_connection_receipt(system):
     system.settle()
+    old_ticket, generation = system.host.subject.ticket, system.host.subject.generation
     old_row = system.manager.channel_participants(system.owner)[0]
     old = system.manager.links[TWO]
     old.closed = True
@@ -174,6 +244,14 @@ def test_recovered_scout_cannot_inherit_the_old_connection_receipt(system):
     assert not new_row["operational_claim"] and new_row["status_at"] is None
     assert replacement is not old
     system.host.subject._tick()
-    assert system.host.subject.retired
-    system.wire.service()
-    assert system.manager.channel_participants(system.owner)[0]["operational_claim"]
+    assert not system.host.subject.retired
+    assert system.host.subject.generation > generation
+    assert not system.manager.commit_channel_shares(old_ticket, generation, ALL_WIFI)
+    assert old_row["participant_id"] not in system.host.subject.node_targets
+    assert all(member.current == member.fingerprint[5] for member in system.host.subject.members.values())
+    system.settle()
+    current = system.manager.channel_participants(system.owner)[0]
+    assert current["operational_claim"] and current["share_phase"] == "committed"
+    assert current["participant_id"] == new_row["participant_id"]
+    assert system.host.subject.ticket is not old_ticket
+    assert_partition(system.host.subject, ALL_WIFI)

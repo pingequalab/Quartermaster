@@ -1531,6 +1531,8 @@ class NodeManager:
             return
         if name == "PLAN" and not ok and detail in PLAN_FIELDS:
             with self.lock:
+                if self._link(link.node_id) is not link:
+                    return
                 plan = self.plans.get(link.node_id)
                 if plan is not None:
                     self.refused[link.node_id] = plan.version

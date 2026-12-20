@@ -35,6 +35,11 @@ def priority_rows(found):
                            ("uncovered_channels", ui_message("Unassigned channels")),
                            ("generation", ui_message("Plan generation"))):
             rows.append((label, str(priority[key]) if key in priority else ui_message("Not reported")))
+        for key, label in (("recovering_participant_count", ui_message("Radios retrying")),
+                           ("quarantined_participant_count", ui_message("Radios paused")),
+                           ("popular_channel_count", ui_message("Learned channels"))):
+            if key in priority:
+                rows.append((label, str(priority[key])))
     if priority.get("policy") == "coordinated":
         rows.insert(1, (ui_message("Mode"), ui_message("Full + popular (2 USB)")))
         rows.append((ui_message("Full USB scan age"), full_age({"full_age_seconds": priority.get("anchor_age_seconds")})))

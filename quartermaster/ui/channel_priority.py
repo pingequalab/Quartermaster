@@ -18,16 +18,21 @@ def state_words(state):
 
 def phase_words(state):
     if state.get("policy") == "shared":
+        if shared_applied(state) and state["uncovered_channels"]:
+            return ui_message("Some channels unavailable")
         if state.get("state") == "active" and state.get("phase") == "shared" and \
                 state.get("independent_count_known", True) is not True:
             return ui_message("Independent radio status unknown")
         if shared_ready(state):
+            if state["participant_count"] == 0 and not state["independent_participant_count"]:
+                return ui_message("Scanning")
             return (ui_message("Some radios scan independently") if state["independent_participant_count"] else
                     ui_message("Channels shared"))
         if state.get("state") in ("pending", "active", "failed"):
             return {"preparing": ui_message("Preparing shared scans"),
                     "expanding": ui_message("Expanding coverage"),
                     "settling": ui_message("Applying channel shares"),
+                    "recovering": ui_message("Reassigning channels"),
                     "restoring": ui_message("Restoring radio ownership"),
                     "ordinary": ui_message("Auto restored") if shared_restored(state) else ui_message("Waiting")}.get(
                         state.get("phase") if isinstance(state.get("phase"), str) else "", ui_message("Waiting"))
@@ -45,16 +50,22 @@ def phase_words(state):
         phase, ui_message("Scanning"))
 
 
-def shared_ready(state):
-    """A staged assignment is not evidence that every worker has applied it."""
+def shared_applied(state):
+    """Validate a settled plan without confusing it with complete coverage."""
     count, fixed, generation, independent = (state.get("participant_count"), state.get("fixed_participant_count"),
                                              state.get("generation"), state.get("independent_participant_count"))
     return (state.get("policy") == "shared" and state.get("state") == "active" and
             state.get("phase") == "shared" and type(state.get("uncovered_channels")) is int and
-            state["uncovered_channels"] == 0 and type(count) is int and 1 <= count <= 32 and
+            0 <= state["uncovered_channels"] <= 512 and type(count) is int and 0 <= count <= 32 and
             type(fixed) is int and 0 <= fixed <= 32 and type(generation) is int and 1 <= generation <= 2_147_483_647 and
+            (count + fixed > 0 or state["uncovered_channels"] > 0) and
             type(independent) is int and 0 <= independent <= 64 and
             state.get("independent_count_known", True) is True)
+
+
+def shared_ready(state):
+    """A staged or incomplete assignment is never displayed as full sharing."""
+    return shared_applied(state) and state["uncovered_channels"] == 0
 
 
 def shared_restored(state):
@@ -72,11 +83,15 @@ def full_age(state):
 def hardware_detail(state):
     failure = checked_failure({"phase": state.get("failure_phase"), "category": state.get("failure_category")})
     if state.get("policy") == "shared":
+        if shared_applied(state) and state["uncovered_channels"]:
+            return ui_message("Unassigned channels") + ": %d" % state["uncovered_channels"]
         if shared_restored(state) and failure:
             return ui_message("Auto restored: %s / %s") % (failure["phase"], failure["category"])
         if shared_ready(state):
             if state["independent_participant_count"]:
                 return ui_message("Some radios scan independently")
+            if state["participant_count"] == 0:
+                return ui_message("Internal radios") + ": %d" % state["fixed_participant_count"]
             return ui_message("Shared radios: %d") % state["participant_count"]
         return phase_words(state)
     if failure:

@@ -83,6 +83,11 @@ class Harness:
     def settle(self, *, internal=True):
         for _ in range(30):
             self.cycle(internal=internal)
+            # Production cleanup runs asynchronously. Let the deterministic
+            # successful fake finish before advancing the next handoff tick.
+            for member, _ in tuple(self.subject.retiring.values()):
+                if member.plan.cleanup and member.plan.proxy.recovery_ok:
+                    member.plan.cleanup.join(1)
             self.subject._tick()
             if self.subject.status["state"] == "active":
                 return
@@ -90,7 +95,7 @@ class Harness:
 
     def finish(self):
         self.subject.close()
-        for member in self.subject.members.values():
+        for member in tuple(self.subject.members.values()) + tuple(m for m, _ in self.subject.retiring.values()):
             worker = member.plan.cleanup
             if worker:
                 worker.join(2)
@@ -168,7 +173,11 @@ def test_unsuccessful_current_request_revokes_previous_receipt(make, outcome):
     member = test.subject.members[source["radio_id"]]
     assert member.receipt
     source["scan_observer"](prepared, outcome, .1)
-    assert member.receipt is None and test.subject.retired
+    assert member.receipt is None and not test.subject.retired
+    assert member.identity not in test.subject.members
+    test.settle()
+    assert_partition(test.subject, FREQUENCIES)
+    assert test.subject.status["quarantined_participant_count"] == 1
 
 
 def test_stale_and_wrong_revision_callbacks_cannot_create_proof(make):
@@ -205,7 +214,7 @@ def test_empty_assignment_is_idle_never_an_unrestricted_scan(make):
 
 
 @pytest.mark.parametrize("mutation", ["unplug", "regulatory", "identity"])
-def test_loss_or_changed_identity_retires_without_silently_losing_six_ghz(make, mutation):
+def test_loss_or_changed_identity_replans_without_silently_losing_six_ghz(make, mutation):
     test = make([radio(1, FREQUENCIES[:9]), radio(2)])
     test.settle()
     if mutation == "unplug":
@@ -214,10 +223,13 @@ def test_loss_or_changed_identity_retires_without_silently_losing_six_ghz(make, 
         test.adapters[-1] = radio(2, FREQUENCIES[:9])
     else:
         test.adapters[-1]["ifindex"] = 500
-    test.sources()
-    assert test.subject.retired
-    assert 5955 in test.subject.required
-    assert test.subject.status["state"] == "failed"
+    test.settle()
+    assert not test.subject.retired
+    if mutation == "unplug":
+        assert 5955 in test.subject.required
+        assert test.subject.uncovered == tuple(FREQUENCIES[9:])
+    else:
+        assert_partition(test.subject, FREQUENCIES[:9] if mutation == "regulatory" else FREQUENCIES)
 
 
 def test_pending_restore_blocks_ordinary_scans_and_status_claim(make):
@@ -240,17 +252,21 @@ def test_pending_restore_blocks_ordinary_scans_and_status_claim(make):
     if worker:
         worker.join(2)
     test.subject._tick()
-    assert test.subject.status["ordinary_restored"]
-    assert member.plan.prepare(source, test.halt).get("scan_freqs") is None
+    test.settle()
+    assert not test.subject.retired
+    assert next(iter(test.subject.members.values())) is not member
+    with pytest.raises(shared_scan._Transition, match="restoration"):
+        member.plan.prepare(source, test.halt)
+    assert_partition(test.subject, FREQUENCIES)
 
 
-def test_no_guard_ownership_leaves_ordinary_scans_then_bounded_fallback(make):
+def test_no_guard_ownership_leaves_ordinary_scans_then_bounded_pause(make):
     test = make([radio(1)], held=lambda _: False)
     assert test.cycle()[0].get("scan_freqs") is None
     assert not test.requests
     test.now += shared_scan.TRANSITION_SECONDS
     test.cycle()
-    assert test.subject.retired
+    assert not test.subject.retired and test.subject.status["quarantined_participant_count"] == 1
 
 
 def test_stop_fences_late_receipts_and_cannot_reacquire(make):
@@ -402,7 +418,7 @@ def test_pending_node_commit_has_only_short_precommit_ownership_grace(make):
 
 
 @pytest.mark.parametrize("failure", ["idle", "refused", "lease", "missing", "generation"])
-def test_node_failures_retire_without_claiming_shared_coverage(make, failure):
+def test_node_failures_refresh_epoch_without_claiming_stale_coverage(make, failure):
     nodes = Nodes()
     test = make([radio(1), radio(2)], nodes=nodes, owner=object())
     test.settle()
@@ -417,7 +433,18 @@ def test_node_failures_retire_without_claiming_shared_coverage(make, failure):
     else:
         nodes.rows["node-1"]["recording_generation"] += 1
     test.subject._tick()
-    assert test.subject.retired and nodes.released
+    if failure == "generation":
+        assert test.subject.retired and nodes.released
+    else:
+        assert not test.subject.retired
+        assert test.subject.status["state"] != "active"
+        if failure == "lease":
+            for _ in range(12):
+                test.cycle()
+            assert test.subject.retired and nodes.released
+        else:
+            test.settle()
+            assert_partition(test.subject, FREQUENCIES)
 
 
 def test_stopped_node_ticket_is_released_without_late_restage(make):

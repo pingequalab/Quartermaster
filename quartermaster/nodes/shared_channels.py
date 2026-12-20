@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import math
 
 from quartermaster.radio import planner
+from quartermaster.system.config import MAX_TOTAL
 
 STATUS_SECONDS = 10.0
 LEASE_SECONDS = 20.0
@@ -37,9 +38,12 @@ class SharedChannels:
     def __init__(self, manager):
         self.manager, self.ticket = manager, None
         self.revision = self._counter = 0
+        self._sources, self._source_counter = {}, 0
 
     def _links(self):
         manager, found = self.manager, {}
+        configured = {entry["id"] for entry in manager.configured}
+        self._sources = {key: value for key, value in self._sources.items() if key in configured}
         for node_id, link in manager.links.items():
             entry, hello, identity = manager._entry(node_id), link.hello or {}, link.identity or {}
             caps = set(hello.get("capabilities", ()))
@@ -52,6 +56,9 @@ class SharedChannels:
             if not getattr(link, "_shared_participant", None):
                 self._counter += 1
                 link._shared_participant = "node-%d" % self._counter
+            if node_id not in self._sources and len(self._sources) < MAX_TOTAL:
+                self._source_counter += 1
+                self._sources[node_id] = "node-source-%d" % self._source_counter
             found[link._shared_participant] = link
         return found
 
@@ -137,7 +144,11 @@ class SharedChannels:
                     ((stamp[1] - stopped[3]) & 0xffffffff) >= 0x80000000:
                 operational = False
             scoped = ticket is not None and participant_id in (ticket.targets or {})
-            rows.append({"participant_id": participant_id, "recording_generation": manager.recording_generation,
+            # This saved-source key only replaces its previous legal/user
+            # target scope after reconnect. Ownership evidence must still use
+            # the connection-specific participant_id and fresh plan receipts.
+            rows.append({"participant_id": participant_id, "source_id": self._sources.get(link.node_id),
+                         "recording_generation": manager.recording_generation,
                          "legal_frequencies": legal, "frequencies": current, "plan_version": plan.version,
                          "acknowledged": bool(acknowledged), "status_at": timestamp,
                          "max_age_seconds": STATUS_SECONDS, "operational_claim": operational,

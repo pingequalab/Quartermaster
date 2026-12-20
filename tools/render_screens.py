@@ -499,7 +499,7 @@ def shared_screens(app, shot):
 
         def sample_radios():
             shared = current["state"] == "active" and current["phase"] == "shared"
-            pending = current["phase"] in ("preparing", "restoring")
+            pending = current["phase"] in ("preparing", "recovering", "restoring")
             return [dict(interface=adapter["interface"], bands=adapter["bands"], sweeps=12,
                          active_bands=(["5", "6"] if index < 2 else ["2.4"]) if shared else adapter["bands"],
                          active_policy="selected-bands" if shared and index < 2 else
@@ -514,6 +514,11 @@ def shared_screens(app, shot):
         shot("shared-preparing")
         current.update(state="active", phase="shared")
         shot("shared-active")
+        current.update(state="pending", phase="recovering", recovering_participant_count=1)
+        shot("shared-reassigning")
+        current.update(state="active", phase="shared", uncovered_channels=12, recovering_participant_count=0)
+        shot("shared-degraded")
+        current["uncovered_channels"] = 0
         current.update(state="failed", phase="restoring", ordinary_restored=False,
                        failure_phase="scan", failure_category="buffers")
         shot("shared-recovering")

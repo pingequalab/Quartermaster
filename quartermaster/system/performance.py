@@ -32,7 +32,7 @@ def channel_priority_snapshot(status):
             out["anchor_age_seconds"] = round(age, 1)
     if status.get("policy") == "shared":
         out["policy"] = "shared"
-        if status.get("phase") in ("preparing", "expanding", "settling", "shared", "restoring", "ordinary"):
+        if status.get("phase") in ("preparing", "expanding", "settling", "shared", "recovering", "restoring", "ordinary"):
             out["phase"] = status["phase"]
         # Counts describe the plan, not RF coverage. Never copy assignment
         # interfaces, node identifiers, frequency lists or free-form reasons.
@@ -41,10 +41,14 @@ def channel_priority_snapshot(status):
             if type(value) is int and 0 <= value <= 32:
                 out[key] = value
         for key, limit in (("uncovered_channels", MAX_FREQUENCIES), ("generation", 2_147_483_647),
-                           ("independent_participant_count", 64)):
+                           ("independent_participant_count", 64), ("quarantined_participant_count", 32),
+                           ("recovering_participant_count", 64), ("topology_epoch", 2_147_483_647),
+                           ("popular_channel_count", 9)):
             value = status.get(key)
             if type(value) is int and 0 <= value <= limit:
                 out[key] = value
+        if type(status.get("popular_history_ready")) is bool:
+            out["popular_history_ready"] = status["popular_history_ready"]
         if status.get("independent_count_known", True) is not True:
             out["independent_count_known"] = False
             out.pop("independent_participant_count", None)

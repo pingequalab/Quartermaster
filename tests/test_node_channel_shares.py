@@ -319,6 +319,176 @@ def test_new_node_can_extend_ticket_but_old_identity_removal_cannot():
     assert not manager.renew_channel_shares(ticket)
 
 
+def test_new_ticket_after_release_cannot_inherit_restoration_or_clear_another_epoch():
+    manager, owner, clock = rig(TWO)
+    receipt(manager, TWO)
+    original = manager.channel_participants(owner)[0]
+    key, full = original["participant_id"], original["frequencies"]
+    old = manager.begin_channel_shares(owner)
+    assert manager.stage_channel_shares(old, {key: (5180,)}, 1)
+    assert manager.commit_channel_shares(old, 1, set(full) - {5180})
+    receipt(manager, TWO, start=False)
+    assert manager.release_channel_shares(old)
+    restoring = manager.channel_participants(owner)[0]
+    assert restoring["frequencies"] == full
+    assert restoring["share_phase"] == "" and restoring["share_generation"] is None
+    assert not restoring["operational_claim"]
+    fresh = manager.begin_channel_shares(owner)
+    assert fresh is not None and fresh is not old
+    assert not manager.release_channel_shares(old)
+    assert not manager.renew_channel_shares(old)
+    assert not manager.commit_channel_shares(old, 1, full)
+    assert manager.stage_channel_shares(fresh, {key: (5200,)}, 1)
+    assert not manager.commit_channel_shares(fresh, 1, set(full) - {5200})
+    receipt(manager, TWO, start=False)
+    assert manager.commit_channel_shares(fresh, 1, set(full) - {5200})
+    assert manager._shared_channels.ticket is fresh
+
+
+def test_removed_participant_requires_new_ticket_and_fresh_survivor_expansion_receipt():
+    manager, owner, clock = rig(ONE, TWO)
+    for entry in manager.configured:
+        entry["wifi_band"] = "5"
+    with manager.lock:
+        manager._key = None
+        manager._replan()
+    for node_id in (ONE, TWO):
+        receipt(manager, node_id)
+    rows = {link.node_id: next(row for row in manager.channel_participants(owner)
+                             if row["participant_id"] == link._shared_participant)
+            for link in manager.links.values()}
+    before = deepcopy(manager.configured)
+    old = manager.begin_channel_shares(owner)
+    targets = {rows[ONE]["participant_id"]: (5180,), rows[TWO]["participant_id"]: (5200,)}
+    full = set().union(*(set(row["legal_frequencies"]) for row in rows.values()))
+    assert manager.stage_channel_shares(old, targets, 1)
+    for node_id in (ONE, TWO):
+        receipt(manager, node_id, start=False)
+    assert manager.commit_channel_shares(old, 1, full - {5180, 5200})
+    for node_id in (ONE, TWO):
+        receipt(manager, node_id, start=False)
+    removed = manager.links[ONE]
+    removed.closed = True
+    manager.closed(removed)
+    assert manager._shared_channels.ticket is None
+    assert not manager.renew_channel_shares(old)
+    survivor = manager.channel_participants(owner)[0]
+    assert survivor["participant_id"] == rows[TWO]["participant_id"]
+    assert set(survivor["frequencies"]) == full and not survivor["operational_claim"]
+    fresh = manager.begin_channel_shares(owner)
+    assert fresh is not old
+    assert not manager.stage_channel_shares(fresh, targets, 1)
+    assert manager.stage_channel_shares(fresh, {survivor["participant_id"]: (5220,)}, 1)
+    assert not manager.commit_channel_shares(fresh, 1, full - {5220})
+    receipt(manager, TWO, start=False)
+    assert manager.commit_channel_shares(fresh, 1, full - {5220})
+    assert manager.configured == before
+
+
+@pytest.mark.parametrize("ble", [False, True])
+@pytest.mark.parametrize("wifi_band", ["2.4", "5", "auto"])
+def test_idle_wifi_share_and_new_ticket_preserve_user_band_and_ble_fields(ble, wifi_band):
+    manager, owner, clock = rig(TWO)
+    manager.configured[0].update(wifi_band=wifi_band, ble=ble)
+    with manager.lock:
+        manager._key = None
+        manager._replan()
+    configured = deepcopy(manager.configured)
+    original = manager.plans[TWO]
+    assert original.ble == ble
+    receipt(manager, TWO)
+    row = manager.channel_participants(owner)[0]
+    key, full = row["participant_id"], row["frequencies"]
+    allowed = tuple(frequency(item) for item in planner.channels("US") if wifi_band in ("auto", item[0]))
+    assert full == allowed
+    target = 2412 if wifi_band == "2.4" else 5180
+    forbidden = 5180 if wifi_band == "2.4" else 2412 if wifi_band == "5" else 5955
+    old = manager.begin_channel_shares(owner)
+    assert manager.stage_channel_shares(old, {key: ()}, 1)
+    assert manager.commit_channel_shares(old, 1, full)
+    idle = manager.plans[TWO]
+    assert planner.share_of(idle) == []
+    assert idle._replace(version=original.version, ghz2=original.ghz2, ghz5=original.ghz5) == original
+    receipt(manager, TWO, start=False)
+    assert manager.release_channel_shares(old)
+    fresh = manager.begin_channel_shares(owner)
+    assert fresh is not None and fresh is not old
+    assert not manager.stage_channel_shares(fresh, {key: (forbidden,)}, 1)
+    assert manager.stage_channel_shares(fresh, {key: (target,)}, 1)
+    receipt(manager, TWO, start=False)
+    assert manager.commit_channel_shares(fresh, 1, set(full) - {target})
+    final = manager.plans[TWO]
+    assert final._replace(version=original.version, ghz2=original.ghz2, ghz5=original.ghz5) == original
+    assert manager.configured == configured
+
+
+def test_late_departed_link_reply_cannot_refuse_replacement_plan_or_refresh_its_receipt():
+    manager, owner, clock = rig(TWO)
+    receipt(manager, TWO)
+    old = manager.links[TWO]
+    old.closed = True
+    manager.closed(old)
+    replacement = esp32.NodeLink("replacement-" + TWO, None, manager, clock)
+    replacement.hello, replacement.identity = deepcopy(old.hello), deepcopy(old.identity)
+    replacement.ready = True
+    manager.links[TWO] = replacement
+    with manager.lock:
+        manager._replan()
+    receipt(manager, TWO)
+    before = manager.channel_participants(owner)[0]
+    assert before["operational_claim"]
+    ticket = manager.begin_channel_shares(owner)
+    assert manager.stage_channel_shares(ticket, {before["participant_id"]: (5180,)}, 1)
+    assert manager.commit_channel_shares(ticket, 1, set(before["frequencies"]) - {5180})
+    receipt(manager, TWO, start=False)
+    current = manager.channel_participants(owner)[0]
+    clock.now += 1
+    # A serial operation may have crossed a close/replacement boundary.
+    # Its late negative reply must not veto the replacement's new plan.
+    seq = old.seq + 1
+    old._fields(["A", str(seq), "PLAN", "no", "bitmap"], clock())
+    old._fields(["S", str(seq + 1), "1000", "1", "500", "0", "0", "0",
+                 str(manager.plans[TWO].version), "100000", "run"], clock())
+    after = manager.channel_participants(owner)[0]
+    assert TWO not in manager.refused
+    assert after == current and manager._shared_channels.ticket is ticket
+
+
+def test_saved_source_key_survives_reconnect_and_band_change_without_preserving_receipts():
+    manager, owner, clock = rig(TWO)
+    receipt(manager, TWO)
+    before = manager.channel_participants(owner)[0]
+    assert before["source_id"].startswith("node-source-")
+    assert TWO not in before["source_id"]
+    old = manager.links[TWO]
+    old.closed = True
+    manager.closed(old)
+    manager.set_wifi_band(TWO, "5")
+    replacement = esp32.NodeLink("replacement-" + TWO, None, manager, clock)
+    replacement.hello, replacement.identity = deepcopy(old.hello), deepcopy(old.identity)
+    replacement.ready = True
+    manager.links[TWO] = replacement
+    with manager.lock:
+        manager._replan()
+    after = manager.channel_participants(owner)[0]
+    assert after["source_id"] == before["source_id"]
+    assert after["participant_id"] != before["participant_id"]
+    assert after["legal_frequencies"] and all(value > 5000 for value in after["legal_frequencies"])
+    assert not after["operational_claim"] and after["status_at"] is None
+    receipt(manager, TWO)
+    assert manager.channel_participants(owner)[0]["operational_claim"]
+
+
+def test_source_keys_are_distinct_and_do_not_keep_removed_settings_in_memory():
+    manager, owner, clock = rig(ONE, TWO)
+    rows = manager.channel_participants(owner)
+    assert len({row["source_id"] for row in rows}) == 2
+    assert all(node_id not in row["source_id"] for node_id in (ONE, TWO) for row in rows)
+    manager.remove(ONE)
+    assert len(manager.channel_participants(owner)) == 1
+    assert set(manager._shared_channels._sources) == {TWO}
+
+
 @pytest.mark.parametrize("kind", ["W", "B"])
 def test_partial_observation_cannot_enter_new_recording_but_complete_records_survive(kind):
     manager, old_owner, clock = rig(TWO)

@@ -116,3 +116,19 @@ def test_old_discovery_cannot_reassign_a_restarted_wardrive(monkeypatch):
     monkeypatch.setattr(engine.hardware, "wifi_adapters", discover)
     engine.Wardrive._follow_adapters(mode)
     assert mode.adapters is original
+
+
+@pytest.mark.parametrize("owner", [engine.Wardrive, recon_engine.Recon])
+def test_shared_saved_choice_does_not_construct_a_second_selected_owner(owner, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("The shared participant already owns its selected-band scan")
+
+    monkeypatch.setattr(engine.selected_scan, "Selections", forbidden)
+    observations = []
+    mode = SimpleNamespace(_stop=threading.Event(), _scan_policy_lock=threading.Lock(),
+                           _selected_scans=None,
+                           _popular_channels=SimpleNamespace(observe=observations.append))
+    rows = [dict(interface="wlan1", scan_selection=["5", "6"], shared_scan=True,
+                 scan_plan=SimpleNamespace(shared_scan_owner=True))]
+    assert owner._selected_roles(mode, rows) is rows
+    assert observations == [rows] and mode._selected_scans is None

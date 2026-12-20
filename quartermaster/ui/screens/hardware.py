@@ -103,7 +103,7 @@ class Hardware(Screen):
                 elif live.get("active_policy") in ("shared-pending", "shared-waiting"):
                     from quartermaster.ui.channel_priority import phase_words
                     progress = phase_words(priority) if priority.get("policy") == "shared" and priority.get("phase") in (
-                        "preparing", "expanding", "settling", "restoring") else ui_message("Applying channel shares")
+                        "preparing", "expanding", "settling", "recovering", "restoring") else ui_message("Applying channel shares")
                     card.update(detail=progress, bands=(), right="")
                 elif live.get("scan_outcome") == "aborted":
                     card.update(detail=ui_message("Last scan aborted; any results kept"), detail_color=AMBER,
