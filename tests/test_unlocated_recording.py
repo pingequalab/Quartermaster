@@ -3,6 +3,7 @@ import csv
 import errno
 import io
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -241,6 +242,108 @@ def test_local_fix_coverage_bounds_history_and_forgets_clock_reversal():
     assert not coverage.contains(59.0) and coverage.contains(80.0)
     coverage.observe(10.0, False)
     assert coverage.periods == [] and not coverage.contains(80.0)
+
+
+@pytest.mark.parametrize("mode", ["summary", "rows"])
+@pytest.mark.parametrize("earlier_usable,later_usable", [(True, True), (True, False), (False, True)])
+def test_concurrent_fix_snapshots_preserve_prior_coverage_and_order_outages(
+        drives, mode, earlier_usable, later_usable):
+    drive, now, fix = drives(mode)
+    fix[0] = FIX
+    drive._position()
+    now[0] += 2
+    fix[0] = {}
+    drive._position()
+    now[0] += 2
+    fix[0] = FIX
+    drive._position()
+
+    reading, release, competing, second_snapshot = (threading.Event() for _ in range(4))
+    actual_lock = drive._position_lock
+    errors = []
+
+    class ObservedLock:
+        def __enter__(self):
+            if threading.current_thread().name == "later-position":
+                competing.set()
+            return actual_lock.__enter__()
+
+        def __exit__(self, *args):
+            return actual_lock.__exit__(*args)
+
+    def snapshot():
+        name = threading.current_thread().name
+        if name == "earlier-position":
+            result = dict(FIX) if earlier_usable else {}
+            reading.set()
+            if not release.wait(5):
+                raise RuntimeError("Earlier snapshot was not released")
+            return result
+        if name == "later-position":
+            second_snapshot.set()
+            return dict(FIX) if later_usable else {}
+        return dict(fix[0])
+
+    def sample():
+        try:
+            drive._position()
+        except BaseException as exc:
+            errors.append(exc)
+
+    drive._position_lock = ObservedLock()
+    drive.gps.snapshot = snapshot
+    drive.node_clock = lambda: {"earlier-position": 10.0, "later-position": 11.0}.get(
+        threading.current_thread().name, now[0] - NOW)
+    now[0] = NOW + 11
+    threads = [threading.Thread(target=sample, name=name)
+               for name in ("earlier-position", "later-position")]
+    try:
+        threads[0].start()
+        assert reading.wait(5)
+        threads[1].start()
+        assert competing.wait(5)
+        # A later reader cannot collect a fix that the delayed older result could overwrite.
+        assert not second_snapshot.is_set()
+    finally:
+        release.set()
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join(5)
+    assert not errors and not any(thread.is_alive() for thread in threads)
+    assert second_snapshot.is_set()
+    assert drive._local_fix_coverage.contains(1)  # A finalized interval is retained.
+    assert not drive._local_fix_coverage.contains(3)  # A known older outage stays a gap.
+    assert drive._local_fix_coverage.contains(5)
+    assert drive._local_fix_coverage.contains(10.5) is earlier_usable
+    assert drive._local_fix_coverage.contains(11.5) is later_usable
+
+    now[0], fix[0] = NOW + 13, FIX
+    drive._position()
+    now[0] += 1
+    lags = {1: 13, 2: 9, 3: 3.5, 4: 2.5}
+    drive._wifi_sink([dict(net(i), lag=lag) for i, lag in lags.items()], ADAPTER)
+    drive._node_ble([delayed_ble(i, lag) for i, lag in lags.items()])
+    drive.stop()
+    expected = {1, 2} | ({3} if earlier_usable else set()) | ({4} if later_usable else set())
+    positioned = list(csv.DictReader(drive.log_path.read_text().splitlines()[1:]))
+    assert {row["MAC"] for row in positioned} == {
+        mac.lower() for i in expected for mac in (net(i)["bssid"], delayed_ble(i, 0)["address"])}
+
+
+def test_default_off_does_not_serialize_position_reads_for_local_recording(drives):
+    drive, _, fix = drives("off")
+
+    class UnusedLock:
+        def __enter__(self):
+            raise AssertionError("Default Off must bypass the local-recording snapshot lock")
+
+        def __exit__(self, *args):
+            pass
+
+    drive._position_lock = UnusedLock()
+    fix[0] = FIX
+    assert drive._position()[2] == FIX
+    assert not drive.waiting and not drive._local_fix_coverage.periods
 
 
 def test_no_position_relog_has_independent_time_and_signal_controls(drives):

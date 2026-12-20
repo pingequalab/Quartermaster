@@ -201,18 +201,20 @@ The screens you use most have their own layout for the small square screen: the 
 
 ### The menu on a Pi
 
+Both Waveshare displays use a compact list with a highlighted selection. Up and down move one item; left and right move a page. The list stops at its first and last items, with the selected row kept visible. All eight menu actions remain available.
+
 Choose **Wardrive** and press **OK** to start a wardrive. **K3** on the menu offers **Start wardrive**, and **Stop wardrive** while one runs.
 
 **K2** on the menu asks "Quit Quartermaster?", with **Cancel** picked. If you move to **Quit** and press **OK**, Quartermaster closes. It stays closed until the Pi starts again.
 
 ### The wardrive screen on a Pi
 
-At the top are the timer and **GPS fix** or **No fix**. Under them are three counts: **Wi-Fi**, **Bluetooth** and **Rows** (rows written to the log). Below them are the aircraft and nodes when you have them, and the newest devices heard. When something is wrong, a warning shows there instead, such as "GPS fix lost. Logging pauses until it is back." The band counts, **DEEP** and the alert count are only on the CardputerZero layout. To see them, hold **K3** and choose **Pan details**.
+At the top are the timer and **GPS fix** or **No fix**. Under them are three counts: **Wi-Fi**, **Bluetooth** and **Total found**, which is the sum of the first two. These are tracked devices, not log rows. Aircraft, mesh and scanner-node status remain separate. LoRa-only recordings show **Mesh nodes** and **Packets heard** instead. Alerts and recording warnings remain visible. The main view omits the recent-network ticker and band counts; hold **K3** and choose **Pan details** for the detailed layout and its recent-device list.
 
 | On a DIY Raspberry Pi | What it does |
 | --- | --- |
 | **OK** | Stop the wardrive. It asks first. |
-| Joystick left or right, or **K3** and then **Filter** | Show Wi-Fi and Bluetooth, only Wi-Fi, or only Bluetooth |
+| Joystick left or right, or **K3** and then **Filter** | Filter the recent list in **Pan details** to Wi-Fi and Bluetooth, only Wi-Fi, or only Bluetooth. The main totals and collection settings do not change. |
 | **K3**, then **Alerts** | The alerts of this wardrive (when Drive Alerts are on) |
 | **K3**, then **End quiet** | End a quiet time early |
 | **K3**, then **Dismiss alert** or **Quiet 10 min** | Only while an alert shows. See [Drive Alerts](alerts.md#on-a-diy-raspberry-pi). |
@@ -222,7 +224,7 @@ The pictures show a wardrive and its **K3** list. The 1.44inch HAT is drawn at t
 
 | Waveshare 1.44inch LCD HAT | Waveshare 1.3inch LCD HAT |
 | --- | --- |
-| <img src="../screens/diy/128/wardrive.png" width="256" alt="A wardrive on the 1.44inch HAT: the timer, GPS fix, and the Wi-Fi, Bluetooth and Rows counts"> | <img src="../screens/diy/240/wardrive.png" width="240" alt="A wardrive on the 1.3inch HAT: the timer, GPS fix, the Wi-Fi, Bluetooth and Rows counts, and the newest devices"> |
+| <img src="../screens/diy/128/wardrive.png" width="256" alt="A wardrive on the 1.44inch HAT: timer, GPS fix, Wi-Fi, Bluetooth and combined total"> | <img src="../screens/diy/240/wardrive.png" width="240" alt="A wardrive on the 1.3inch HAT: timer, GPS fix, Wi-Fi, Bluetooth and combined total"> |
 | <img src="../screens/diy/128/actions.png" width="256" alt="The K3 list during a wardrive on the 1.44inch HAT: Filter, Alerts and Pan details"> | <img src="../screens/diy/240/actions.png" width="240" alt="The K3 list during a wardrive on the 1.3inch HAT: Filter, Alerts and Pan details"> |
 
 ### Stopping on a Pi

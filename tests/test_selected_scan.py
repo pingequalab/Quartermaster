@@ -54,6 +54,54 @@ def test_full_band_selection_preserves_connection_and_needs_no_helper(adapter):
     assert "helper" not in result and plan.attempts == 0
 
 
+def test_capability_shrink_restores_existing_lease_before_ordinary_full_scan():
+    plan, adapter, halt = make()
+    plan.prepare(adapter, halt)
+    proxy = plan.proxy
+    changed = dict(adapter, bands=["5", "6"], freqs=[5180, 5260, 5955, 6115])
+    result = plan.prepare(changed, halt)
+    assert proxy.calls == ["open", "close"] and proxy.state == "restored"
+    assert plan.proxy is None and plan.assignment is None
+    assert result["scan_policy"] == "selected-all" and result["scan_bands"] == ["5", "6"]
+    assert "helper" not in result and "scan_freqs" not in result
+
+
+def test_capability_shrink_cannot_bypass_pending_lease_restoration():
+    now = [0.0]
+    plan, adapter, halt = make(clock=lambda: now[0])
+    plan.prepare(adapter, halt)
+    proxy = plan.proxy
+    proxy.recovery_ok = False
+    changed = dict(adapter, bands=["5", "6"], freqs=[5180, 5260, 5955, 6115])
+    with pytest.raises(managed_scan.Pending, match="restoration pending"):
+        plan.prepare(changed, halt)
+    assert plan.proxy is proxy and plan.status["bands"] == []
+    before = list(proxy.calls)
+    now[0] = 1.0
+    with pytest.raises(managed_scan.Pending):
+        plan.prepare(changed, halt)
+    assert proxy.calls == before  # Existing recovery backoff also governs the transition.
+    proxy.recovery_ok = True
+    now[0] = 5.0
+    assert plan.prepare(changed, halt)["scan_policy"] == "selected-all"
+    assert plan.proxy is None and proxy.state == "restored"
+
+
+def test_stop_during_capability_transition_cannot_start_ordinary_scan():
+    plan, adapter, halt = make()
+    plan.prepare(adapter, halt)
+    proxy = plan.proxy
+    close = proxy.close
+    def stopped(**options):
+        halt.set()
+        return close(**options)
+    proxy.close = stopped
+    changed = dict(adapter, bands=["5", "6"], freqs=[5180, 5260, 5955, 6115])
+    with pytest.raises(managed_scan.Pending, match="stopping"):
+        plan.prepare(changed, halt)
+    assert proxy.state == "restored" and plan.proxy is None
+
+
 def test_explicit_choices_are_not_auto_high_band_candidates():
     full, partial = selected(USB, USB["bands"]), selected(OTHER, ["5"])
     roles = scan_roles.Roles([INTERNAL, full, partial])
@@ -148,6 +196,73 @@ def test_unknown_cleanup_never_falls_back_or_acquires_another_lease():
         with pytest.raises(managed_scan.Pending):
             plan.prepare(adapter, halt)
     assert plan.proxy is proxy and plan.attempts == 1
+
+
+def test_auto_sibling_on_owned_phy_waits_for_release_without_becoming_a_saved_selection():
+    entered, release = threading.Event(), threading.Event()
+    class WaitingProxy(Proxy):
+        def close(self, **options):
+            entered.set()
+            assert release.wait(5)
+            return super().close(**options)
+    plans = selected_scan.Selections(held=lambda _: True, connect=lambda: (SelectedHelper(), "", ""),
+                                    proxy=WaitingProxy)
+    adapter = plans.attach([selected()])[0]
+    plan = adapter["scan_plan"]
+    plan.prepare(adapter, threading.Event())
+    proxy = plan.proxy
+    sibling = dict(USB, interface="wlan3")
+    try:
+        shielded = plans.attach([selected(), sibling, OTHER])
+        assert entered.wait(2) and plan.closed
+        assert shielded[2] is OTHER
+        for item in shielded[:2]:
+            assert item["scan_plan"] is plan and item["selection_retiring"]
+            with pytest.raises(managed_scan.Pending):
+                plan.prepare(item, threading.Event())
+        ordinary, _ = selected_scan.split(shielded)
+        assert ordinary == [OTHER]
+        # Creating another selection must retain the pending old owner in bookkeeping.
+        plans.attach([*shielded[:2], selected(OTHER, ["5"])])
+        assert plan in plans.plans.values()
+        plans.close()  # Stop must share the existing cleanup, not start another release.
+    finally:
+        release.set()
+        if plan.cleanup is not None:
+            plan.cleanup.join(2)
+    assert proxy.calls == ["open", "close"] and proxy.state == "restored"
+
+
+def test_restored_sibling_decoration_never_becomes_an_explicit_band_choice():
+    plan, adapter, halt = make()
+    plan.prepare(adapter, halt)
+    sibling = dict(USB, interface="wlan3")
+    plan.closed = True
+    plan.proxy.state = "pending"
+    plans = selected_scan.Selections(held=lambda _: True)
+    plans.plans[(USB["radio_id"], USB["interface"], USB["phy"])] = plan
+    shielded = plans.attach([sibling])[0]
+    assert shielded["selection_retiring"] and "scan_selection" in shielded
+    plan.proxy.state = "restored"
+    restored = plans.attach([shielded])[0]
+    assert restored is sibling and "scan_plan" not in restored and "scan_selection" not in restored
+    plans.close()
+
+
+def test_late_scanner_release_after_retirement_cannot_repeat_completed_cleanup():
+    plan, adapter, halt = make()
+    plan.prepare(adapter, halt)
+    proxy = plan.proxy
+    plan.close()
+    cleanup = plan.cleanup
+    cleanup.join(2)
+    assert not cleanup.is_alive() and proxy.calls == ["open", "close"]
+    # Retirement already finished, but a scanner/stop caller had observed the
+    # old pending state before reaching close. Both paths must recheck it.
+    plan.release(adapter["interface"])
+    plan.close()
+    assert plan.cleanup is cleanup and proxy.calls == ["open", "close"]
+    assert plan.status["state"] == "stopped"
 
 
 def test_reused_interface_cannot_reuse_previous_identity_plan():
@@ -325,6 +440,52 @@ def test_recon_recovery_only_waits_on_actually_reserved_explicit_usb(tmp_path, m
     mode.stop()
     assert seen == [[]], "Auto Recon cannot wait for a reservation it never requested"
     check_released(mode, "recon")
+
+
+@pytest.mark.parametrize("kind", ["drive", "recon"])
+def test_monitor_hotplug_cannot_claim_sibling_before_selected_lease_restores(tmp_path, monkeypatch, kind):
+    from types import SimpleNamespace
+    from tests.fakes import QuietFleet
+    from tests.test_startup_lifecycle import make as mode_make
+    from quartermaster.modes import engine
+    release = threading.Event()
+    class WaitingProxy(Proxy):
+        def close(self, **options):
+            assert release.wait(5)
+            return super().close(**options)
+    original = selected_scan.Selections
+    monkeypatch.setattr(selected_scan, "Selections", lambda **kwargs:
+                        original(held=lambda _: True, connect=lambda: (SelectedHelper(), "", ""), proxy=WaitingProxy))
+    mode = mode_make(kind, tmp_path, fleet=QuietFleet)
+    mode.adapters = [USB, OTHER]
+    mode.cfg["radio_assignments"] = {USB["radio_id"]: {"mode": "5+6", "band_schema": 1}}
+    monkeypatch.setattr(mode, "_housekeeping", lambda *args: None)
+    mode.start()
+    adapter = mode.fleet.adapters[0]
+    plan = adapter["scan_plan"]
+    plan.prepare(adapter, threading.Event())
+    sibling = dict(USB, interface="wlan3", radio_id="wifi:" + "c" * 32)
+    radios = [USB, sibling, OTHER]
+    monkeypatch.setattr(engine.hardware, "wifi_adapters", lambda: radios)
+    followed = []
+    def follow(adapters, *args, **kwargs):
+        followed.append(adapters)
+        return adapters
+    mode.deep = SimpleNamespace(follow=follow, stop=lambda: None, stats={}, radio_status=lambda: [])
+    mode.cfg["deep_scan"] = True
+    mode._hotplug = True
+    try:
+        mode._follow_adapters()
+        assert followed == [[OTHER]]
+        blocked = [a for a in mode.fleet.adapters if a["phy"] == USB["phy"]]
+        assert len(blocked) == 2 and all(a["scan_plan"] is plan for a in blocked)
+        assert all(a.get("selection_retiring") for a in blocked)
+    finally:
+        release.set()
+        mode.stop()
+        if plan.cleanup is not None:
+            plan.cleanup.join(2)
+    assert plan.proxy.calls == ["open", "close"]
 
 
 def test_real_helper_runs_two_physical_leases_concurrently(tmp_path):

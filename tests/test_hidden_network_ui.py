@@ -105,7 +105,7 @@ def test_cardputer_wardrive_retains_radio_details_and_marks_remembered_names(dra
 
 
 @pytest.mark.parametrize("size", (128, 240))
-def test_hat_wardrive_keeps_counters_and_hidden_identity_inside_content(size, monkeypatch):
+def test_hat_wardrive_keeps_totals_and_hidden_identity_in_pan_details(size, monkeypatch):
     app, screen = fake_drive()
     ui = app.square = SquareUI(size)
     ui.sync(screen)
@@ -120,11 +120,20 @@ def test_hat_wardrive_keeps_counters_and_hidden_identity_inside_content(size, mo
     ui.wardrive(canvas, app, screen)
     assert all(0 <= left <= right <= size for _, left, right in seen), seen
     words = [text for text, *_ in seen]
-    assert "Wi-Fi" in words and "Bluetooth" in words and "Rows" in words
-    assert "Hidden 33:44:55" in words
-    if size == 240:
-        assert "5G ch36 WPA2 -67 dBm" in words
-        assert any(text.startswith("Previously:") for text in words)
+    assert "Wi-Fi" in words and "Bluetooth" in words and "Total found" in words
+    assert "Rows" not in words and "Hidden 33:44:55" not in words
+    main = canvas.image.tobytes()
+    seen.clear()
+    ui.mode = "pan"
+    ui.y = 60
+    ui.viewport(canvas, app, screen)
+    assert canvas.image.tobytes() != main
+    assert all(0 <= left <= right <= gfx.W for _, left, right in seen), seen
+    words = [text for text, *_ in seen]
+    assert "Hidden 33:44:55" in words and "Current SSID" in words
+    assert any(text.startswith("Previously:") for text in words)
+    assert {"ch36", "ch5", "ch6", "WPA2", "WPA3", "-67", "-63"} <= set(words)
+    assert "Old" not in words
 
 
 @pytest.mark.parametrize("size", (128, 240))

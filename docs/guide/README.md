@@ -15,7 +15,7 @@ A few words used everywhere in this guide:
 - **Wardrive:** a drive (or walk) where Quartermaster records the Wi-Fi networks and Bluetooth devices it hears, with their GPS positions.
 - **Adapter:** a Wi-Fi radio. The Cardputer has one built in. You can plug in more on USB.
 - **Log:** the file a wardrive makes. Upload sites such as WiGLE read it.
-- **GPS fix:** the moment your GPS knows where you are. Nothing is logged without one.
+- **GPS fix:** the moment your GPS knows where you are. Uploadable WiGLE rows require a usable fix. Optional [local recording](local-recordings.md) can preserve unlocated observations separately.
 
 ## Start here
 

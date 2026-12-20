@@ -389,6 +389,7 @@ class Wardrive:
         self._local_fix_coverage = _LocalFixCoverage()
         self._scout_positions = TimedPositions()
         self._fixes_lock = threading.Lock()
+        self._position_lock = threading.Lock()
         self._parts = queue.Queue()
         self._finisher = None
         self._started = self._stopped = None
@@ -1055,6 +1056,7 @@ class Wardrive:
                 self._sync_usb_connections(chosen)
                 if self._scan_recovery is not None:
                     chosen = self._recovered_adapters(chosen)
+                chosen = self._selected_roles(chosen)
                 if self.deep is not None:
                     held = list(self.guard.parked) if self.guard is not None else []
                     ordinary, selected = selected_scan.split(chosen)
@@ -1501,6 +1503,24 @@ class Wardrive:
 
     def _position(self):
         """The fix, the time to stamp rows with, and the fix again only if it may be logged."""
+        if self.log_without_fix == "off":
+            fix, now, usable, looked = self._sample_position()
+        else:
+            # Optional local recording needs ordered usability intervals. Capture the
+            # clock and snapshot together with their history update so overlapping
+            # readers cannot erase earlier coverage or reopen an already observed gap.
+            # Do not hold this lock while changing drive state or processing records.
+            with self._position_lock:
+                fix, now, usable, looked = self._sample_position()
+        if self.waiting:
+            if usable is None:
+                self._waited_at = looked
+            else:
+                self._fixed()
+        return fix, now, usable
+
+    def _sample_position(self):
+        """Sample and retain GPS metadata; local-recording callers serialize this step."""
         looked = self.node_clock()
         fix = self.gps.snapshot()
         now = gps_epoch(fix, self.clock())
@@ -1518,12 +1538,7 @@ class Wardrive:
                 fixes.append((now, usable))
                 while abs(now - fixes[0][0]) > FIX_SECONDS:
                     fixes.popleft()
-        if self.waiting:
-            if usable is None:
-                self._waited_at = looked
-            else:
-                self._fixed()
-        return fix, now, usable
+        return fix, now, usable, looked
 
     def _fixed(self):
         """The first usable fix: the drive time, the counters and the log start from here."""

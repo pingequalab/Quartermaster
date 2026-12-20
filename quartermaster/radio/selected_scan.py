@@ -77,6 +77,15 @@ class Selection(scan_roles.Roles):
             self._invalid("Selected bands require a managed-mode adapter")
         self.invalid = False
         if self._ordinary_full(requested, capabilities):
+            # Capabilities can shrink until a previously restricted choice is
+            # now the whole radio. Its old lease still owns the device until
+            # restoration is confirmed; ordinary scans must not bypass it.
+            if self.proxy is not None:
+                if not self._restore(self.proxy):
+                    raise managed_scan.Pending("USB scan ownership restoration pending")
+                self.proxy, self.assignment = None, None
+            if self.closed or halt.is_set():
+                raise managed_scan.Pending("Wi-Fi scans are stopping")
             # No frequency restriction is needed. In particular do not take
             # built-in internet connectivity away from NetworkManager.
             self.reason, self.error = "selected-all", ""
@@ -145,6 +154,16 @@ class Selection(scan_roles.Roles):
 
     def release(self, interface):
         self.close()
+
+    def close(self):
+        with self.lock:
+            # A scanner's late release or a shutdown decision made just before
+            # cleanup finished must not start another restore worker. Check
+            # the receipt again under the same lock used by cleanup completion.
+            if self.proxy is None or self.proxy.state in ("fallback", "restored"):
+                self.closed, self.reason = True, "restored"
+                return
+            super().close()
 
 
 class _NoPriorityHistory(Exception):
@@ -412,14 +431,43 @@ class Selections:
         if self.guard is not None:
             self.guard.sync([a for a in adapters if "scan_selection" in a and a.get("external") is True])
 
+    @staticmethod
+    def _released(plan):
+        return plan.proxy is None or plan.proxy.state in ("fallback", "restored")
+
+    def _retiring(self, adapters):
+        """A new interface on an owned PHY cannot race its existing lease."""
+        retiring = []
+        for plan in self.plans.values():
+            if self._released(plan):
+                continue
+            phy = plan.adapter.get("phy")
+            if phy and sum(a.get("phy") == phy for a in adapters) > 1 and not plan.closed:
+                plan.close()
+            if plan.closed and not self._released(plan):
+                retiring.append(plan)
+        return retiring
+
     def attach(self, adapters):
         with self.lock:
             if self.closed:
                 return [dict(a, scan_error="Wi-Fi scans are stopping") for a in adapters]
+            adapters = [a["selection_original"] if a.get("selection_retiring") else a for a in adapters]
             out = []
+            retiring = self._retiring(adapters)
             for adapter in adapters:
                 if adapter.get("priority_retiring"):
                     out.append(adapter)
+                    continue
+                previous = next((plan for plan in retiring if any(
+                    adapter.get(k) and adapter.get(k) == plan.adapter.get(k)
+                    for k in ("phy", "interface", "radio_id"))), None)
+                if previous is not None:
+                    # This temporary decoration is not a saved band preference.
+                    # It also excludes the sibling from monitor/direct ownership.
+                    out.append(dict(adapter, scan_plan=previous, scan_selection=list(previous.requested),
+                                    selection_retiring=True, selection_original=adapter,
+                                    scan_error="USB scan ownership restoration pending"))
                     continue
                 if "scan_selection" not in adapter:
                     out.append(adapter)
@@ -438,7 +486,7 @@ class Selections:
                                         scan_error="USB scan ownership restoration pending"))
                         continue
                 if key not in self.plans or self.plans[key].closed:
-                    self.plans = {k: p for k, p in self.plans.items() if not p.closed}
+                    self.plans = {k: p for k, p in self.plans.items() if not p.closed or not self._released(p)}
                     if len(self.plans) >= 32:
                         out.append(dict(adapter, scan_error="Too many selected-band adapters"))
                         continue
@@ -455,7 +503,8 @@ class Selections:
         with self.lock:
             self.closed = True
             for plan in self.plans.values():
-                plan.close()
+                if not plan.closed or not self._released(plan):
+                    plan.close()
             if self.guard is not None:
                 self.guard.close()
 

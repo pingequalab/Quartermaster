@@ -135,7 +135,7 @@ See the message tables in [Aircraft and LoRa mesh](aircraft-and-lora.md).
 
 | Message | What to do |
 | --- | --- |
-| Waiting for GPS fix | Normal at the start. See [First start](first-start.md#waiting-for-a-gps-fix-nothing-is-logged-until-then). |
+| Waiting for GPS fix | Normal at the start. See [First start](first-start.md#waiting-for-a-gps-fix). |
 | No GPS found. Logging pauses until one has a fix. | Plug in a GPS. |
 | GPS fix lost. Logging pauses until it is back. | Give the GPS a view of the sky. |
 | GPS fix is too weak. Logging waits for a better one. | Wait, or lower **Settings > GPS accuracy needed**. |

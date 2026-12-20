@@ -38,13 +38,13 @@ For image builders keeping a vendor kernel, the community rtw89 backport built a
 
 ## Automatic Wi-Fi and radio choices
 
-**Auto remains the default.** The development candidate also offers explicit per-adapter band choices in
+**Auto remains the default.** Quartermaster 1.5.11 also offers explicit per-adapter band choices in
 **Hardware > select a Wi-Fi adapter > OK** and **Settings > Scanning > Radio assignments**. Stop Wardrive and
 Recon before changing a choice. Changing one adapter does not change the others, enable Monitor mode, or
 change Scout Cap firmware, its node band setting, or GPS.
 
 Older retired band preferences remain ignored. A new selection must be made in this version before a
-manual limit applies; installing the candidate does not revive a previously removed band preference.
+manual limit applies; installing the update does not revive a previously removed band preference.
 
 With Monitor mode Off, Auto keeps each adapter's ordinary supported-band scan path. With two tri-band
 USB adapters on Auto, both can scan their enabled 2.4, 5 and 6 GHz channels. Quartermaster does not

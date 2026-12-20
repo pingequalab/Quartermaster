@@ -317,7 +317,7 @@ class Recon:
                         return
                     self.adapters = adapters
                     usable = self._priority_roles(self._usable())
-                    self._selected_roles(usable)
+                    usable = self._selected_roles(usable)
                     self._reserve_selected(usable)
                     if self._scan_recovery is not None:
                         usable = [a for a in usable if not self._scan_recovery.blocked(a)]
