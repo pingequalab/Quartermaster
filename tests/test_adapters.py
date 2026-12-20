@@ -179,6 +179,46 @@ def test_startup_transport_timeouts_and_unreadable_logs_keep_distinct_evidence(t
     assert hardware.power_trouble("1-1.2", Run("unrelated kernel message\n"), tmp_path) is False
 
 
+def test_isolated_mt7921_init_failure_needs_the_matching_current_attachment(tmp_path):
+    from quartermaster.system import powerguard
+    where = system(tmp_path, aliases=[("0e8d:7961", "mt7921u")],
+                   firmware=["mediatek/WIFI_RAM_CODE_MT7961_1.bin"])
+    adapter = item("0e8d:7961", plugged="9")
+    new = "usb 1-1.2: new high-speed USB device number 9 using dwc2\n"
+    old = new.replace("number 9", "number 7")
+    gone = "usb 1-1.2: USB disconnect, device number 7\n"
+    failure = "mt7921u 1-1.2:1.3: hardware init failed\n"
+    runner = Run(new + failure)
+    result = why(adapter, where, runner)
+    assert result["why"] == hardware.USB_ERROR
+    assert str(hardware.stall_words(result)[1]) == \
+        "USB initialization error. Save, replug, and check kernel logs."
+    assert runner.calls == ["dmesg"]
+    assert not powerguard.GUARD_LOG.search(failure), "a startup hint must not become a Power guard trigger"
+
+    for port in ("1-1.3", "1-1", "1-1.20", "1-1.2.1"):
+        assert why(adapter, where, Run(new + failure.replace("1-1.2:", port + ":")))["why"] == hardware.STALLED
+    assert why(adapter, where, Run(new + failure.replace("mt7921u", "other_driver")))["why"] == hardware.STALLED
+    # A missing attachment marker cannot establish that an isolated line is current.
+    for log in (failure, old + failure, old + failure + gone, old + failure + gone + new,
+                gone + failure, new + failure + gone, new + failure + new.replace("number 9", "number 10")):
+        assert why(adapter, where, Run(log))["why"] == hardware.STALLED
+    for port in ("1-1.3", "1-1.20", "1-1", "1-1.2.1"):
+        other = new.replace("1-1.2:", port + ":") + gone.replace("1-1.2:", port + ":")
+        assert why(adapter, where, Run(new + failure + other))["why"] == hardware.USB_ERROR
+
+
+def test_isolated_mt7921_init_failure_retains_explicit_power_alarm_priority(tmp_path):
+    where = system(tmp_path, aliases=[("0e8d:7961", "mt7921u")],
+                   firmware=["mediatek/WIFI_RAM_CODE_MT7961_1.bin"])
+    adapter = item("0e8d:7961", plugged="9")
+    new = "usb 1-1.2: new high-speed USB device number 9 using dwc2\n"
+    failure = "mt7921u 1-1.2:1.3: hardware init failed\n"
+    for alarm in ("hwmon hwmon1: Undervoltage detected!\n", "usb usb1-port2: over-current condition\n"):
+        for evidence in (new + alarm + failure, new + failure + alarm):
+            assert why(adapter, where, Run(evidence))["why"] == hardware.POWER
+
+
 def test_each_realtek_usb_id_names_the_linux_that_brought_it(tmp_path):
     where = system(tmp_path)
     for usb_id, needs in (("2001:332c", "6.19"), ("2001:3323", "7.0"), ("28de:2432", "7.0"), ("056e:4024", "7.1"),

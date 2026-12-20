@@ -609,12 +609,16 @@ Many cheap Realtek adapters first show up as a small disc with a Windows driver 
 
 When an adapter is plugged in but does not scan, the Hardware screen says why:
 
+- **Wi-Fi soft-blocked** or **Wi-Fi off in NetworkManager.** Enable Wi-Fi in the OS settings when you want it on. NetworkManager can save this policy across reboots. See [Wi-Fi availability](docs/guide/wifi-adapters.md#wi-fi-availability) for read-only checks and the explicit terminal action.
+- **Wi-Fi hardware-blocked.** Check the radio switch or platform control.
+- **Wi-Fi interface is down** or **NetworkManager rejected Wi-Fi scan.** The scan request failed; check the OS network settings. A rejected request is not counted as a successful empty scan. An unassociated interface showing `state DOWN` can still scan when its flags include `UP`.
 - For the Realtek AU, CU and Wi-Fi 7 USB families above, **No USB driver listed** means the running kernel's module list has no matching driver family. **Driver lacks this USB ID** means a family driver is present but its supported IDs omit this model. **Driver index unavailable** means Quartermaster could not read the installed list. The screen refreshes after the system rebuilds that list.
 - For other chipsets, **No driver for it here. It needs Linux X** gives the mainline version that introduced the driver when Quartermaster knows it.
 - **This system has no driver for it.** The chip has no driver in this Linux.
 - **This model is too new for the driver here.** The chip is supported, but this model came out after Linux 6.18.
 - **Firmware missing.** Install the package it names, for example `sudo apt install firmware-misc-nonfree`. When it says the system needs newer firmware, the package is there but too old for this adapter.
-- **Needs more power.** Use a powered USB hub or a smaller adapter.
+- **USB initialization error.** Save the recording before testing an unplug/replug, and check the current boot's kernel logs. A USB or firmware timeout alone does not identify its cause.
+- **Needs more power.** An undervoltage or overcurrent alarm was reported. Use a powered USB hub or a smaller adapter.
 - **Wi-Fi adapter in setup mode.** The adapter still shows as a driver disc. Replug it.
 - **On USB but not starting.** Replug it or use a powered hub.
 

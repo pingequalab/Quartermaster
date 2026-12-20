@@ -579,10 +579,20 @@ def has_firmware(prefix, firmware=Path("/lib/firmware")):
     return False
 
 
-def _since_plugged(lines, port, plugged):
+def _since_plugged(lines, port, plugged, *, require_marker=False):
     """The log lines since the adapter on this port was plugged in, so an older adapter's trouble is not counted."""
+    disconnected = re.compile(r"usb %s: USB disconnect" % re.escape(port))
+    if require_marker:
+        attached = re.compile(r"usb %s: new .*device number (\d+)\b" % re.escape(port))
+        for index in range(len(lines) - 1, -1, -1):
+            match = attached.search(lines[index])
+            if match:
+                return lines[index + 1:] if not plugged or match[1] == plugged else []
+            if disconnected.search(lines[index]):
+                return []
+        return []
     marks = [re.compile(r"usb %s: new .*device number %s\b" % (re.escape(port), re.escape(plugged)))] if plugged else []
-    marks.append(re.compile(r"usb %s: USB disconnect" % re.escape(port)))
+    marks.append(disconnected)
     for mark in marks:
         for index in range(len(lines) - 1, -1, -1):
             if mark.search(lines[index]):
@@ -604,6 +614,7 @@ def startup_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"),
         if _read(sensor / "in0_lcrit_alarm") == "1":
             return POWER
     own = re.compile(r"(?<![\w.-])%s[:\s]" % re.escape(port))
+    init_failed = re.compile(r"(?<![\w.-])mt7921u %s:\d+\.\d+: hardware init failed(?:\s|$)" % re.escape(port))
     for command in (["dmesg"], ["journalctl", "-k", "-b", "-q", "--no-pager", "-o", "cat", "-n", "500"]):
         try:
             result = runner(command, capture_output=True, text=True, errors="replace", timeout=5, check=False)
@@ -611,10 +622,16 @@ def startup_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"),
             continue
         if result.returncode != 0 or not result.stdout.strip():
             continue
-        lines = _since_plugged(result.stdout.splitlines(), port, plugged)
+        available = result.stdout.splitlines()
+        lines = _since_plugged(available, port, plugged)
         if any(POWER_ALARM_LOG.search(line) for line in lines):
             return POWER
-        return USB_ERROR if any(POWER_LOG.search(line) and own.search(line) for line in lines) else ""
+        if any(POWER_LOG.search(line) and own.search(line) for line in lines):
+            return USB_ERROR
+        # This startup hint is separate from Power guard's transport predicate.
+        # Without a retained attachment boundary it might belong to an older device.
+        current = _since_plugged(available, port, plugged, require_marker=True)
+        return USB_ERROR if any(init_failed.search(line) for line in current) else ""
     return None
 
 

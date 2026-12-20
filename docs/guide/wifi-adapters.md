@@ -241,8 +241,10 @@ reboot may leave USB accessories powered. Quartermaster does not blacklist `btus
 support as a workaround; supported USB Bluetooth and the built-in controller remain available.
 
 Hardware reports these transport failures as a **USB initialization error**, rather than declaring that the
-adapter needs more power. The power-specific startup message is reserved for an explicit undervoltage or
-overcurrent report. A new rfkill block also appears while an earlier scan is finishing, so an old sweep count
+adapter needs more power. An isolated `mt7921u ... hardware init failed` message receives the same hint when
+the retained log identifies the adapter's current USB attachment. If that attachment boundary is missing,
+the isolated message is not enough to replace the generic startup status. The power-specific startup message
+is reserved for an explicit undervoltage or overcurrent report. A new rfkill block also appears while an earlier scan is finishing, so an old sweep count
 does not hide the blocked state. These checks do not change scan timing, radio ownership or Power guard.
 
 ## Firmware
