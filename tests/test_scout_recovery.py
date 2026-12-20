@@ -9,7 +9,7 @@ import pytest
 
 from quartermaster.nodes import esp32, scout_managed
 from quartermaster.nodes.scout_poll import ClockCheckTimeout, Frame, Kind, ProtocolError, TransportError
-from quartermaster.system import hardware
+from quartermaster.system import faults, hardware
 from tests import test_scout_managed
 from tests.test_scout_managed import connection, pump
 from tests.test_scout_poll_host import Device, native
@@ -364,7 +364,7 @@ def test_cancellation_during_successful_clock_query_sends_no_followup_request(sh
 
     env.clock = clock
     if stage == "before-open":
-        with pytest.raises(OSError):
+        with pytest.raises(scout_managed.ConnectionCancelled):
             connector.open()
         assert env.opens == 0
     else:
@@ -463,7 +463,11 @@ def test_recovery_failure_keeps_quarantine_and_releases_only_own_port(shared, fa
     assert leases.owner == ("other-owner" if failure == "busy" else None)
     if failure in ("busy", "unmarked", "cancel", "pending-output", "unknown-output"):
         assert len(device.writes) == before
-    assert "fully off" in connector.error
+    if failure == "cancel":
+        assert connector.error == "Scout connection was cancelled"
+        assert connector.progress_snapshot()["phase"] == "cancelled"
+    else:
+        assert "fully off" in connector.error
 
 
 def test_no_recovery_on_other_platform_or_without_profile(shared):
@@ -702,4 +706,137 @@ def test_lease_wait_has_fixed_read_iteration_time_and_cancellation_bounds(fault)
                                     lambda: fault == "cancel" and len(calls) == 2)
     assert len(reads) <= 800 and all(size == 32 and timeout == 0 for size, timeout in reads)
     assert all(0 < seconds <= .05 for seconds in calls)
+
+
+@pytest.mark.parametrize("now,remaining", [(100, 32), (100.01, 32), (131.99, 1), (132, 0),
+                                         (135, 0), (99, None), (float("nan"), None), (True, None)])
+def test_countdown_reports_remaining_wait_without_advancing_transport(now, remaining):
+    connector = scout_managed.ScoutConnector(monotonic=lambda: now)
+    connector._waiting(132)
+    assert connector.progress_snapshot() == {"phase": "waiting", "remaining_seconds": remaining}
+
+
+@pytest.mark.parametrize("received_open", [False, True])
+def test_unanswered_initial_open_can_recover_in_same_manager(shared, received_open):
+    device, env, leases, connector = connection(shared)
+    env.out_waiting = 0
+    manager = esp32.NodeManager(node_cfg(TWO), allow_scout=True, threads=False, clock=device.clock)
+    original_read = env.read
+    device.change_request = lambda frame: frame.encode() if received_open else b""
+    device.change_reply = lambda frame: b""
+
+    def unanswered(size):
+        if env.timeout:
+            advance_firmware(device, env.timeout)
+        return b""
+
+    env.read = unanswered
+    with pytest.raises(TransportError):
+        manager.connect_scout(connector)
+    assert device.lib.qm_sp2_active() is received_open
+    assert leases.mark == scout_managed.RECOVERY_MARK and leases.owner is None and env.closed
+    assert not manager.links and not manager._scout_connecting
+    assert connector.progress_snapshot()["phase"] == "failed"
+
+    env.read = original_read
+    device.change_request = lambda frame: frame.encode()
+    device.change_reply = lambda frame: frame.encode()
+    connector.recovery, connector.nonce = True, lambda: 456
+    before, began, original_write, countdown = len(device.writes), device.clock(), device.write, []
+
+    def pause(seconds):
+        countdown.append(connector.progress_snapshot())
+        advance_firmware(device, seconds)
+
+    def write(wire, timeout):
+        if len(device.writes) == before:
+            assert device.clock() - began >= scout_managed.RECOVERY_SECONDS
+            assert connector.progress_snapshot() == {"phase": "verifying", "remaining_seconds": None}
+            assert Frame.decode(wire).kind == Kind.OPEN and Frame.decode(wire).session == 456
+        return original_write(wire, timeout)
+
+    connector.pause, device.write = pause, write
+    assert manager.connect_scout(connector) == TWO
+    assert countdown[0] == {"phase": "waiting", "remaining_seconds": 32}
+    assert countdown[-1]["remaining_seconds"] == 1
+    assert all(item["phase"] == "waiting" for item in countdown)
+    assert connector.progress_snapshot() == {"phase": "connected", "remaining_seconds": None}
+    assert leases.mark is None and not manager._scout_connecting and env.opens == 2
+    manager.disconnect_scout()
+    assert not manager.links and leases.owner is None
+
+
+@pytest.mark.parametrize("phase", ["preparing", "waiting", "host-guard", "identity", "identity-record"])
+def test_explicit_recovery_cancellation_is_quiet_and_can_retry(shared, monkeypatch, phase):
+    device, env, leases, connector = recoverable(shared)
+    notes, stop = [], [False]
+    monkeypatch.setattr(faults, "note", lambda message: notes.append(message))
+    before, began, original_clock, original_read = len(device.writes), device.clock(), env.clock, env.read
+    if phase == "preparing":
+        def cancel_clock(remaining):
+            original_clock(remaining)
+            stop[0] = True
+        env.clock = cancel_clock
+    elif phase == "waiting":
+        connector.cancelled = lambda: device.clock() >= began + 1
+    elif phase == "host-guard":
+        def cancel_read(size):
+            if connector.progress_snapshot()["phase"] == "verifying":
+                stop[0] = True
+            return original_read(size)
+        env.read = cancel_read
+    elif phase == "identity-record":
+        def cancel_reply(frame):
+            if frame.kind == Kind.DATA:
+                stop[0] = True
+            return frame.encode()
+        device.change_reply = cancel_reply
+    else:
+        connector.cancelled = lambda: len(device.writes) >= before + 2
+    if phase in ("preparing", "host-guard", "identity-record"):
+        connector.cancelled = lambda: stop[0]
+    with pytest.raises((TransportError, OSError)):
+        connector.open()
+    assert notes == [] and env.closed and leases.owner is None
+    assert leases.mark == scout_managed.RECOVERY_MARK
+    assert connector.error == "Scout connection was cancelled"
+    assert connector.progress_snapshot() == {"phase": "cancelled", "remaining_seconds": None}
+    if phase not in ("identity", "identity-record"):
+        assert len(device.writes) == before
+    else:
+        assert Frame.decode(device.writes[-1]).kind == Kind.CLOSE
+    env.clock, env.read = original_clock, original_read
+    device.change_reply = lambda frame: frame.encode()
+    connector.cancelled, connector.nonce = lambda: False, lambda: 789
+    retry_at = device.clock()
+    port = connector.open()
+    assert device.clock() - retry_at >= scout_managed.RECOVERY_SECONDS
+    assert leases.mark is None and port.verified_identity[2] == TWO and not notes
+    port.close()
+
+
+@pytest.mark.parametrize("failure", ["release", "close"])
+def test_cancellation_does_not_hide_real_cleanup_failure(shared, monkeypatch, failure):
+    device, env, leases, connector = recoverable(shared)
+    notes = []
+    monkeypatch.setattr(faults, "note", lambda message: notes.append(message))
+    before, began = len(device.writes), device.clock()
+    if failure == "release":
+        connector.cancelled = lambda: device.clock() >= began + 1
+        def failed_close():
+            raise OSError("Synthetic release failure")
+        env.close = failed_close
+    else:
+        connector.cancelled = lambda: len(device.writes) >= before + 2
+        def fail_close(frame):
+            if frame.kind == Kind.CLOSE:
+                raise OSError("Synthetic CLOSE failure")
+            return frame.encode()
+        device.change_request = fail_close
+    with pytest.raises((TransportError, OSError)):
+        connector.open()
+    assert notes == ["Scout GPIO transport"] and leases.owner is None
+    assert leases.mark == scout_managed.RECOVERY_MARK
+    assert connector.progress_snapshot()["phase"] == "failed"
+    assert "fully off" in connector.error and "cancelled" not in connector.error
 

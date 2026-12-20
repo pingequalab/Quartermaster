@@ -2,10 +2,11 @@
 
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from quartermaster.nodes.scout_managed import FirmwareProfile, RECOVERY_MARK
+from quartermaster.nodes.scout_managed import ConnectionCancelled, FirmwareProfile, RECOVERY_MARK
 from quartermaster.system import hardware
 from quartermaster.ui import scout_gpio, scout_link, screens
 from tests.test_scout_gpio_ui import app_with_nodes
@@ -226,6 +227,174 @@ def test_terminal_status_labels_fit_cardputer_screen():
                            W - 20, font("ui", 10))) <= 3
     for label in scout_link._FAILURES.values():
         assert canvas.text_width("Last fault · " + label, font("ui", 9)) <= W - 20
+
+
+@pytest.mark.parametrize("phase,remaining,label", [
+    ("preparing", None, "Checking…"), ("waiting", 32, "Recovering… 32s"),
+    ("waiting", 1, "Recovering… 1s"), ("waiting", 0, "Connecting…"),
+    ("verifying", None, "Connecting…"), ("connected", None, "Connecting…"),
+])
+def test_recovery_countdown_renders_only_supervised_wait(rig, monkeypatch, drawn, phase, remaining, label):
+    from quartermaster.ui.gfx import Canvas, W, font
+    app, rig = rig
+    enable(app)
+    hardware.mark_port(scout_gpio.scout_gpio.PORT, RECOVERY_MARK)
+    app.gps.fix = dict(app.gps.fix, valid=False, source="/dev/serial0")
+    before, gps = dict(app.cfg), app.gps.snapshot()
+    monkeypatch.setattr(app.nodes, "connect_scout", lambda _: pytest.fail("Rendering cannot connect"))
+    page = scout_link.ScoutLink()
+    page.worker, page.recovering = object(), True
+    page.connector = SimpleNamespace(progress_snapshot=lambda: {"phase": phase, "remaining_seconds": remaining})
+    app.push(page)
+    try:
+        text = " ".join(screen_text(app, drawn).split())
+        assert label in text and "Host GPS" in text and "Acquiring" in text
+        assert ("Recovery takes about 32 seconds." in text) is (phase == "waiting" and remaining > 0)
+        if phase != "waiting" or remaining == 0:
+            assert "Verifying the installed node firmware." in text
+        assert "recovered" not in text and "0s" not in text
+        assert Canvas().text_width(label, font("bold", 10)) <= W - 105
+        assert app.cfg == before and app.gps.snapshot() == gps and not rig.bus.ports
+    finally:
+        page.worker = None
+
+
+def test_cancelled_recovery_text_keeps_recovery_required_without_power_off(rig, drawn):
+    from quartermaster.ui.gfx import Canvas, W, font
+    app, _ = rig
+    enable(app)
+    hardware.mark_port(scout_gpio.scout_gpio.PORT, RECOVERY_MARK)
+    page = scout_link.ScoutLink()
+    page.error = "Scout connection was cancelled"
+    app.push(page)
+    text = " ".join(screen_text(app, drawn).split())
+    assert "Scout connection was cancelled" in text
+    assert "Scout link needs recovery before reconnecting." in text
+    assert "failed" not in text and "fully off" not in text
+    detail = scout_link._cancelled_text(app)
+    assert "cancelled · Scout" in detail
+    assert len(Canvas().wrap(detail, W - 20, font("ui", 10))) <= 3
+    assert ("OK", "Recover C5") in page.hints(app)
+
+
+def test_failed_open_can_retry_on_the_same_page(rig, monkeypatch):
+    app, _ = rig
+    enable(app)
+    attempts, before, gps = [], dict(app.cfg), app.gps.snapshot()
+
+    def connect(connector):
+        attempts.append(connector)
+        if len(attempts) == 1:
+            hardware.mark_port(scout_gpio.scout_gpio.PORT, RECOVERY_MARK)
+            connector.error = "Scout experimental connection failed; existing radios are unchanged"
+            raise OSError("Synthetic unanswered OPEN")
+        assert connector.recovery and not connector.cancelled()
+        hardware.mark_port(scout_gpio.scout_gpio.PORT, None)
+        return "112233445566"
+
+    monkeypatch.setattr(app.nodes, "connect_scout", connect)
+    app.open_nodes()
+    press(app, "ENTER")
+    page = app.screen
+    press(app, "ENTER")
+    settle(app, page)
+    assert app.screen is page and ("OK", "Recover C5") in page.hints(app)
+    press(app, "ENTER")
+    settle(app, page)
+    assert len(attempts) == 2 and isinstance(app.screen, screens.Nodes)
+    assert "recovered" in app.toast_text and app.cfg == before and app.gps.snapshot() == gps
+
+
+def test_cancelled_recovery_page_reopens_with_fresh_event_after_cleanup(rig, monkeypatch):
+    app, _ = rig
+    enable(app)
+    hardware.mark_port(scout_gpio.scout_gpio.PORT, RECOVERY_MARK)
+    entered, finish_cleanup = threading.Event(), threading.Event()
+    attempts, before, gps = [], dict(app.cfg), app.gps.snapshot()
+
+    def connect(connector):
+        attempts.append(connector)
+        if len(attempts) == 1:
+            entered.set()
+            assert finish_cleanup.wait(2)
+            assert connector.cancelled()
+            raise ConnectionCancelled("Scout connection was cancelled")
+        assert connector.recovery and not connector.cancelled()
+        hardware.mark_port(scout_gpio.scout_gpio.PORT, None)
+        return "112233445566"
+
+    monkeypatch.setattr(app.nodes, "connect_scout", connect)
+    app.open_nodes()
+    press(app, "ENTER")
+    first = app.screen
+    press(app, "ENTER")
+    try:
+        assert entered.wait(1)
+        press(app, "ESC", "ENTER")
+        second = app.screen
+        assert isinstance(second, scout_link.ScoutLink) and second is not first
+        assert first.cancel.is_set() and not second.cancel.is_set()
+        press(app, "ENTER")
+        assert len(attempts) == 1 and second.worker is None
+        assert "Finishing the previous Scout check" in scout_gpio.blocked(app, recovery=True)
+    finally:
+        finish_cleanup.set()
+        first.worker.join(2)
+    app.step(0)
+    assert not scout_link.busy(app) and hardware.port_mark(scout_gpio.scout_gpio.PORT) == RECOVERY_MARK
+    press(app, "ENTER")
+    settle(app, second)
+    assert len(attempts) == 2 and isinstance(app.screen, screens.Nodes)
+    assert app.cfg == before and app.gps.snapshot() == gps
+
+
+@pytest.mark.parametrize("outcome", ["cancelled", "cleanup-failed", "shutdown", "new-page", "new-worker"])
+def test_esc_feedback_follows_cleanup_and_does_not_overwrite_new_work(rig, monkeypatch, outcome):
+    app, _ = rig
+    enable(app)
+    hardware.mark_port(scout_gpio.scout_gpio.PORT, RECOVERY_MARK)
+    entered, finish_cleanup = threading.Event(), threading.Event()
+    failed = "C5 recovery failed. Save and quit, then switch the Cardputer fully off before reseating."
+
+    def connect(connector):
+        entered.set()
+        assert finish_cleanup.wait(2)
+        connector.error = failed if outcome == "cleanup-failed" else "Scout connection was cancelled"
+        raise OSError(connector.error)
+
+    monkeypatch.setattr(app.nodes, "connect_scout", connect)
+    app.open_nodes()
+    press(app, "ENTER")
+    page = app.screen
+    press(app, "ENTER")
+    worker = page.worker
+    try:
+        assert entered.wait(1)
+        press(app, "ESC")
+        app.toast_text = ""
+        assert worker.is_alive() and page.cancel.is_set()
+        if outcome == "shutdown":
+            app.running = False
+        elif outcome == "new-page":
+            press(app, "ENTER")
+            assert isinstance(app.screen, scout_link.ScoutLink) and app.screen is not page
+        elif outcome == "new-worker":
+            app._scout_link_worker = SimpleNamespace(is_alive=lambda: False)
+    finally:
+        finish_cleanup.set()
+        worker.join(2)
+    app.step(0)
+    assert page.worker is None and hardware.port_mark(scout_gpio.scout_gpio.PORT) == RECOVERY_MARK
+    if outcome == "cancelled":
+        from quartermaster.ui.gfx import Canvas, W, font
+        assert "Check cancelled" in app.toast_text
+        assert "Recovery required. No automatic retry." in app.toast_text
+        assert "fully off" not in app.toast_text
+        assert Canvas().text_width(app.toast_text, font("ui", 10)) <= W - 32
+    elif outcome == "cleanup-failed":
+        assert app.toast_text == failed
+    else:
+        assert not app.toast_text
 
 
 @pytest.mark.parametrize("reason", ["write-timeout", "reply-timeout", "clock-timeout", "invalid-reply", "untrusted text"])

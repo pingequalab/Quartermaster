@@ -18,7 +18,7 @@ import time
 import weakref
 
 from quartermaster.nodes import scout_gpio
-from quartermaster.nodes.scout_poll import Client, ClockCheckTimeout, Exchange, TransportError, WriteTimeout
+from quartermaster.nodes.scout_poll import Cancelled, Client, ClockCheckTimeout, Exchange, TransportError, WriteTimeout
 from quartermaster.nodes.scout_port import AgePolicy, NodePort, native_fields
 from quartermaster.radio import planner
 from quartermaster.system import faults, hardware
@@ -39,6 +39,10 @@ CLOCK_ATTEMPTS = 6
 CLOCK_CHECK_SECONDS = 3.0
 WRITE_READY_WAITS = 8
 _last_sessions = weakref.WeakKeyDictionary()
+
+
+class ConnectionCancelled(TransportError):
+    """An explicit host-side cancellation, without claiming a transport fault."""
 
 
 @dataclass(frozen=True)
@@ -183,7 +187,7 @@ def _check_clock(environment, remaining, cancelled, pause, monotonic=time.monoto
 
     def budget():
         if cancelled():
-            raise TransportError("Scout connection was cancelled")
+            raise ConnectionCancelled("Scout connection was cancelled")
         available = remaining()
         started = now()
         left = min(available, deadline - started)
@@ -197,14 +201,14 @@ def _check_clock(environment, remaining, cancelled, pause, monotonic=time.monoto
         try:
             environment.clock(query_timeout)
             if cancelled():
-                raise TransportError("Scout connection was cancelled")
+                raise ConnectionCancelled("Scout connection was cancelled")
             # A successful subprocess may return late after host scheduling
             # stalls. Its older sample is not permission to transmit now.
             if now() > started + query_timeout:
                 raise subprocess.TimeoutExpired("Scout core clock check", query_timeout)
             budget()
             return attempt > 0
-        except ClockCheckTimeout:
+        except (ClockCheckTimeout, ConnectionCancelled):
             raise
         except subprocess.TimeoutExpired as exc:
             if attempt == CLOCK_ATTEMPTS - 1:
@@ -215,16 +219,18 @@ def _check_clock(environment, remaining, cancelled, pause, monotonic=time.monoto
             raise OSError("Scout core clock verification failed before serial request") from exc
 
 
-def _recover_idle(read, guard, clock, pause, cancelled):
+def _recover_idle(read, guard, clock, pause, cancelled, *, on_wait=None):
     """Let an abandoned lease expire without acknowledging or retrying its traffic."""
     start = previous = clock()
     if type(start) not in (int, float) or not math.isfinite(start):
         raise TransportError("Invalid Scout recovery clock")
     deadline, last_data, drained = start + RECOVERY_SECONDS, None, 0
+    if on_wait is not None:
+        on_wait(deadline)
     # The iteration bound also protects against a broken injected/frozen clock.
     for _ in range(800):
         if cancelled():
-            raise ValueError("Scout recovery was cancelled")
+            raise ConnectionCancelled("Scout connection was cancelled")
         now = clock()
         if type(now) not in (int, float) or not math.isfinite(now) or now < previous:
             raise TransportError("Invalid Scout recovery clock")
@@ -272,6 +278,20 @@ class ScoutConnector:
         self.error = ""
         self.rails = rails
         self.recovery, self.pause = recovery is True, pause
+        self._progress = ("preparing", None)
+
+    def progress_snapshot(self):
+        """Read worker progress without opening a port or querying the host."""
+        phase, deadline = self._progress
+        remaining = None
+        if phase == "waiting":
+            now = self.monotonic()
+            if type(now) in (int, float) and math.isfinite(now) and now >= deadline - RECOVERY_SECONDS:
+                remaining = max(0, math.ceil(deadline - now))
+        return {"phase": phase, "remaining_seconds": remaining}
+
+    def _waiting(self, deadline):
+        self._progress = ("waiting", deadline)
 
     def available(self):
         return self.cardputer and self.enabled and isinstance(self.profile, FirmwareProfile) and \
@@ -292,10 +312,14 @@ class ScoutConnector:
 
     def open(self):
         """Open and verify a native managed node. Returns an owned whole-record port."""
+        self._progress = ("preparing", None)
+        self.error = ""
         if not self.available():
             raise ValueError("Scout experimental transport is not enabled and accepted")
         if self.cancelled():
-            raise ValueError("Scout connection was cancelled")
+            self._progress = ("cancelled", None)
+            self.error = "Scout connection was cancelled"
+            raise ConnectionCancelled(self.error)
         if self.kernel() != self.profile.kernel:
             raise ValueError("Scout experimental host kernel is not verified")
         policy = AgePolicy(rate_error_ppm=self.profile.clock_rate_error_ppm,
@@ -313,7 +337,7 @@ class ScoutConnector:
 
         def remaining():
             if self.cancelled():
-                raise ValueError("Scout connection was cancelled")
+                raise ConnectionCancelled("Scout connection was cancelled")
             left = deadline - self.monotonic()
             if left <= 0:
                 raise TransportError("Scout identity timed out")
@@ -354,7 +378,7 @@ class ScoutConnector:
             closing = client is not None and client.io._kind == "CLOSE"
             cancelled = lambda: not closing and self.cancelled()
             if cancelled():
-                raise TransportError("Scout connection was cancelled")
+                raise ConnectionCancelled("Scout connection was cancelled")
             if self.monotonic() - last_guard >= 2:
                 unchanged()
                 # A slow vcgencmd process is not evidence of changed routing.
@@ -364,7 +388,7 @@ class ScoutConnector:
                     unchanged()
                 last_guard = self.monotonic()
             if cancelled():
-                raise TransportError("Scout connection was cancelled")
+                raise ConnectionCancelled("Scout connection was cancelled")
 
         def write(data, timeout):
             return _write_request(serial, data, timeout, self.monotonic, fd=fd)
@@ -413,7 +437,8 @@ class ScoutConnector:
                     pending = serial.out_waiting
                     if type(pending) is not int or pending != 0:
                         raise TransportError("Scout UART has pending output; recovery stopped")
-                _recover_idle(read, recovery_guard, self.monotonic, self.pause, self.cancelled)
+                _recover_idle(read, recovery_guard, self.monotonic, self.pause, self.cancelled, on_wait=self._waiting)
+            self._progress = ("verifying", None)
             if read(1, 0):
                 needs_recovery = True
                 raise ValueError("Scout GPIO has stale data; no command sent")
@@ -466,19 +491,42 @@ class ScoutConnector:
                         self.leases.mark_port(scout_gpio.PORT, None)
                         needs_recovery = False
                     self.error = ""
+                    self._progress = ("connected", None)
                     return port
             raise ValueError("Scout identity did not complete")
-        except Exception:
-            faults.note("Scout GPIO transport")
+        except Exception as exc:
             self.error = ("C5 recovery failed. Save and quit, then switch the Cardputer fully off before reseating."
                           if self.recovery else "Scout experimental connection failed; existing radios are unchanged")
-            if port is not None:
-                port.close()
+            self._progress = ("failed", None)
+            try:
+                if port is not None:
+                    port.close()
+                else:
+                    if client is not None and client.active and not client.io.failed:
+                        try:
+                            client.close()
+                        except Exception:
+                            pass
+                    release()
+            except Exception:
+                faults.note("Scout GPIO transport")
+                raise
+            # Whole-record reads retain the typed cancellation as their direct
+            # cause; unrelated failures must not become cancellation merely
+            # because the user's stop flag was set at the same time.
+            cancellation = exc if isinstance(exc, (ConnectionCancelled, Cancelled)) else None
+            if cancellation is None and isinstance(exc, OSError) and \
+                    isinstance(exc.__cause__, (ConnectionCancelled, Cancelled)):
+                cancellation = exc.__cause__
+            # Boundary cancellation can still expose a failed CLOSE. Preserve
+            # that real fault; only a host guard cancellation itself may have
+            # terminally marked the exchange without a physical failure.
+            if client is not None and client.io.failed:
+                if not isinstance(cancellation, ConnectionCancelled) or client.io.failure_reason != "host-check":
+                    cancellation = None
+            if cancellation is not None:
+                self.error = "Scout connection was cancelled"
+                self._progress = ("cancelled", None)
             else:
-                if client is not None and client.active and not client.io.failed:
-                    try:
-                        client.close()
-                    except Exception:
-                        pass
-                release()
+                faults.note("Scout GPIO transport")
             raise

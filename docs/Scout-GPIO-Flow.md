@@ -243,6 +243,15 @@ uses a fresh session identifier and verifies the firmware and board identity bef
 state. It does not reset the board, change GPIO routing, alter GPS or send any part of the failed request again.
 The operation is blocked during Wardrive, Recon and flashing and can be cancelled.
 
+The recovery page counts down the supervised lease wait, then shows connection verification. Reaching zero
+does not mean the C5 is connected: the new session and identity must still pass. Esc returns to the node list;
+after cleanup, a brief message confirms cancellation and any remaining recovery requirement. It does not by
+itself mean the cap needs a power cycle. After the cancelled worker
+finishes cleanup, open the page again to retry. A cancelled or failed attempt receives a fresh full wait on the
+next recovery; time spent outside that supervised wait is not credited. GPS status is shown independently.
+An unanswered Connect request cannot distinguish an absent cap from other communication failures, so it also
+requires recovery before another attempt in the same app session.
+
 These rendered examples show the interrupted link and the explicit recovery action:
 
 <p>
