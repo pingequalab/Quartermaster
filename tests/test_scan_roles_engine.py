@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from types import SimpleNamespace
+import threading
 
 import pytest
 
@@ -13,6 +14,7 @@ from tests.test_scan_roles import INTERNAL, USB, OTHER
 def mode(**changes):
     args = dict(display_profile="cardputer", lora_only=False, cfg={}, _scan_roles=None, guard=None,
                 adapters=[INTERNAL, USB, OTHER], _unparked=lambda adapters: adapters,
+                _scan_policy_lock=threading.Lock(), _stop=threading.Event(), _popular_channels=None,
                 _usb_connection_status=lambda: {"wlan1": "held", "wlan2": "already-blocked"})
     args.update(changes)
     return SimpleNamespace(**args)

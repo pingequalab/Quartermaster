@@ -25,6 +25,9 @@ def priority_rows(found):
             (ui_message("Priority passes"), str(priority.get("priority_passes", 0))),
             (ui_message("Full sweeps"), str(priority.get("full_sweeps", 0))),
             (ui_message("Priority sweeps"), str(priority.get("priority_sweeps", 0)))]
+    if priority.get("policy") == "coordinated":
+        rows.insert(1, (ui_message("Mode"), ui_message("Full + popular (2 USB)")))
+        rows.append((ui_message("Full USB scan age"), full_age({"full_age_seconds": priority.get("anchor_age_seconds")})))
     if "failure_phase" in priority:
         template = "Auto restored: %s / %s" if priority.get("ordinary_restored") else "Failure: %s / %s"
         rows.append(("", ui_message(template) % (priority["failure_phase"], priority["failure_category"]), AMBER))

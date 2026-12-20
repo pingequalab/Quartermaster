@@ -523,6 +523,8 @@ class AdapterScanner:
         # effective assignment until the last partial/final batch is delivered.
         source = self.adapter
         plan = source.get("scan_plan")
+        observer = source.get("scan_observer")
+        observed_at = self.clock() if callable(observer) else None
         self._scan_adapter = source
         self._scan_outcome = "unverified"
         try:
@@ -556,6 +558,18 @@ class AdapterScanner:
                 plan.failed(self.scan_adapter, exc)
             raise
         finally:
+            if callable(observer):
+                try:
+                    # Discovery may already have replaced self.adapter. Use
+                    # this sweep's effective request and original callback.
+                    observed = dict(self.scan_adapter)
+                    for key in ("freqs", "bands", "scan_freqs", "scan_bands"):
+                        if key in observed:
+                            observed[key] = tuple(observed[key])
+                    observer(observed, self.last_scan_outcome, max(0.0, self.clock() - observed_at))
+                except Exception:
+                    # Optional planning evidence cannot discard scan results.
+                    faults.note("Reporting coordinated Wi-Fi scan completion")
             self._scan_adapter = None
 
     def _scan(self):

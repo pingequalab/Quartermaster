@@ -1,8 +1,8 @@
 """Shares the Wi-Fi channels of a country between the nodes in use, so that together they finish a sweep soonest.
 
 Each node scans only its share. The channels a country allows are those of ESP-IDF 5.5 for the ESP32-C5, so a
-node is never given a channel it would skip. Adapters in the Cardputer keep sweeping every channel: Linux does not
-let Quartermaster limit them.
+node is never given a channel it would skip. Host adapters in ordinary Auto keep their supported-band sweeps.
+Optional owned USB scans can request frequency subsets, but do not share this node planner's assignments.
 
 A wireless node scans with the same times on each channel, but after every 0.6 s or so of scanning it goes back to
 the hub's channel to hand over what it heard, which takes up to 150 ms. Its channels take it longer, so the split

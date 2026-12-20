@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Optional two-USB scan roles.** Add Full + popular (2 USB) under Channel priority. One eligible USB adapter keeps ordinary full scans while a second revisits learned channels with periodic full sweeps. Activation requires two distinct eligible Auto adapters, compatible permitted frequencies and fresh confirmed ordinary-scan completions. With no suitable pair or history, ordinary scans continue. Loss of the full-scan role retires the experiment; the companion returns to ordinary scans only after confirmed ownership cleanup. Auto remains the default, and the existing Popular option retains its behavior.
+- Show requested, waiting and active role status separately. Hardware identifies the full and popular interfaces; performance reports retain only the policy, bounded completion ages and existing counters. Add translated labels in every existing language pack, with their preview status unchanged.
+- Fence scan-policy and reservation creation against Stop in Wardrive and Recon. Late discovery and completion callbacks cannot activate the stopped coordinator or leave a newly admitted selection outside cleanup.
+- Document current coordination limits and the evidence needed for future exclusive channel sharing. Scout remains additive on its configured bands; its firmware, GPIO and GPS paths are unchanged. Internal Wi-Fi, Bluetooth and saved scanning preferences keep their existing behavior. This local candidate has not established a speed improvement or physical driver acceptance.
+
 ## 1.5.11
 
 - **Waveshare DIY interface.** Replace the main-menu grid with a compact list, clear selection and bounded paging on both display sizes. The live wardrive emphasizes Wi-Fi, Bluetooth and their combined total, while preserving GPS/timer status, receiver counts, alerts and access to detailed lists. LoRa-only recordings retain their own node/packet counters. CardputerZero and R36 rendering remain on their existing paths.

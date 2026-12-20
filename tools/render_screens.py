@@ -62,6 +62,8 @@ DIY = ("menu", "wardrive", "actions", "stop", "stop-no-save", "alert", "hardware
        "jcmk-pairing", "jcmk-node", "nodes", "node-detail", "flashing", "flashed", "pairing",
        "settings-monitor", "settings-monitor-debug", "settings-no-gps", "settings-no-gps-options",
        "performance", "diagnostics", "diagnostics-audio", "radio-assignments", "radio-bands",
+       "settings-coordinated", "coordinated-options", "hardware-coordinated", "coordinated-waiting",
+       "performance-coordinated",
        "radio-bluetooth", "logs-aircraft", "logs-mesh-filter")
 NODE_SECONDS = 754
 # What the three sites answer for the pictures of the Stats screens, and how much each main number grew in a week.
@@ -418,6 +420,67 @@ def radio_assignment_screens(app, shot):
         app.hw.adapters, app.hw.bluetooth = adapters, bluetooth
 
 
+def coordinated_screens(app, shot):
+    """Synthetic two-USB role states; no scanner, ownership or device is started."""
+    from quartermaster.system.language import message as ui_message
+    from quartermaster.ui.screens.performance import DrivePerformance
+    depth = len(app.stack)
+    options = {key: app.cfg.get(key) for key in
+               ("wifi_channel_priority", "deep_scan", "direct_scan", "radio_tuning")}
+    state, radio_status, priority_status = app.recon.state, app.recon.radio_status, app.recon._channel_priority_status
+    adapters = app.hw.adapters
+    try:
+        app.cfg.update(wifi_channel_priority="coordinated", deep_scan=False, direct_scan=False, radio_tuning=False)
+        page = screens.Settings()
+        page.index = next(i for i, row in enumerate(page.items) if row[0] == "wifi_channel_priority")
+        app.push(page)
+        shot("settings-coordinated")
+        _, label, choices, _ = page.items[page.index]
+        app.push(screens.Picker(label, [(value, text, "") for value, text in choices], "coordinated", lambda _: None))
+        shot("coordinated-options")
+        app.pop()
+        app.pop()
+        app.hw.adapters = [dict(ADAPTERS[0]), dict(ADAPTERS[0], interface="wlan2", phy="phy2"), ADAPTERS[-1]]
+        current = {"policy": "coordinated", "state": "active", "phase": "priority",
+                   "interface": "wlan2", "anchor_interface": "wlan1", "anchor_age_seconds": 4.2,
+                   "history_channels": 7, "full_age_seconds": 8.3, "full_sweeps": 5,
+                   "priority_sweeps": 8, "priority_passes": 1}
+        app.recon.state = "running"
+        app.recon.radio_status = lambda: [dict(interface=adapter["interface"], bands=adapter["bands"], sweeps=12,
+                active_bands=adapter["bands"], active_policy="popular-priority" if index == 1 else "auto")
+                for index, adapter in enumerate(app.hw.adapters)]
+        app.recon._channel_priority_status = lambda: current
+        page = screens.Hardware()
+        app.push(page)
+        page.top = next(i for i, row in enumerate(page.cards(app)) if row["title"].startswith("Channel priority"))
+        shot("hardware-coordinated")
+        current.update(state="pending", reason="Waiting for completed full USB scans")
+        shot("coordinated-waiting")
+        app.pop()
+        current.update(state="active", reason="")
+        app.recon.state = state
+        page = DrivePerformance(app.root / "logs" / "sample-coordinated.performance.json")
+        page.found = {"seconds": 180, "channel_priority": current}
+        app.push(page)
+        canvas = gfx.Canvas()
+        if app.square:
+            lines = []
+            for label, value, *_ in page.rows(app):
+                line = ui_message("%s: %s") % (label, value) if label else value
+                lines += canvas.wrap(line, app.square.size - 10, app.square.small)
+            page.top = lines.index(str(ui_message("Channel priority")))
+        else:
+            page.top = next(i for i, row in enumerate(page.layout(canvas, app))
+                            if row[1] == str(ui_message("Channel priority")))
+        shot("performance-coordinated")
+    finally:
+        while len(app.stack) > depth:
+            app.pop()
+        app.cfg.update(options)
+        app.hw.adapters = adapters
+        app.recon.state, app.recon.radio_status, app.recon._channel_priority_status = state, radio_status, priority_status
+
+
 def scout_status_pages(app, shot):
     """Sample status only: rendering these pages never calls the GPIO backend."""
     if not app.cardputer:
@@ -713,6 +776,7 @@ def diy(root):
         app.open("Settings")
         shot("settings")
         radio_assignment_screens(app, shot)
+        coordinated_screens(app, shot)
         performance_screens(app, shot)
         app.open("Logs")
         shot("logs")
@@ -1275,6 +1339,7 @@ def tour(app, root, shot):
     press(app, "ESC", "ESC", "ESC", "H")
     shot("hardware")
     radio_assignment_screens(app, shot)
+    coordinated_screens(app, shot)
     press(app, "ESC", "S")
     shot("settings")
     performance_screens(app, shot)

@@ -7,13 +7,20 @@
 channels learned from recent local recordings between full sweeps. It is an experiment, not a promise of
 faster scans, more unique networks or a particular result against another wardriver.
 
+**Full + popular (2 USB)** is a separate optional policy. It keeps one eligible USB adapter on ordinary full
+scans and uses a second for learned-channel revisits with periodic full sweeps. Auto and the original
+Popular policy keep their existing behavior. The two-USB policy does not change Scout's bands or assign
+exclusive channels to it. See [how the two-USB policy works](#full--popular-with-two-usb-adapters) below.
+
 ## Enable it or return to Auto
 
 1. Stop Wardrive or Recon and wait for saving to finish. The setting is locked during recording, the initial
    GPS wait and scan shutdown.
 2. Leave **USB monitor mode**, **Direct scans** and **Radio tuning** Off. Popular priority is unavailable
-   while any of those modes is enabled. Changing Channel priority does not change those settings for you.
-3. Open **Settings > Scanning > Channel priority** and choose **Popular + full sweeps**.
+   while any of those modes is enabled. The two-USB policy has the same requirement. Changing Channel
+   priority does not change those settings for you.
+3. Open **Settings > Scanning > Channel priority** and choose **Popular + full sweeps** or
+   **Full + popular (2 USB)**.
 4. Start Wardrive or Recon. Open **Hardware** to see the selected interface and its actual policy status.
 5. To restore the usual behavior, stop and save, then change **Channel priority** back to **Auto**.
 
@@ -23,11 +30,61 @@ The built-in Wi-Fi is not selected for this role. Other USB adapters keep their 
 band selections. Bluetooth, Scout Cap, its GPS connection, other nodes, ADS-B and LoRa keep their existing
 scan and recording paths.
 
-With only one eligible USB adapter, that adapter can run the experiment. With two, only one uses priority
+For **Popular + full sweeps**, with only one eligible USB adapter, that adapter can run the experiment.
+With two, only one uses priority
 sweeps. This feature does not automatically restrict either adapter to 5 and 6 GHz. If you deliberately
 choose an [explicit band subset](wifi-adapters.md#automatic-wi-fi-and-radio-choices), that selection remains
 a hard limit for both its priority and full sweeps. The current driver capabilities and regulatory channel
 permissions are also respected.
+
+## Full + popular with two USB adapters
+
+This policy gives the adapters different jobs while retaining overlapping coverage. It does not split all
+channels into exclusive shares. One adapter stays on the ordinary full-scan backend. The second uses the
+existing Popular scheduler, including its own full sweeps. Additional USB adapters continue their ordinary
+scans or explicit band selections.
+
+The pair must meet all of these conditions:
+
+- Both are distinct, eligible USB Wi-Fi adapters with unambiguous identities, usable capabilities and no
+  reported block or error. Neither is connected to a network or carrying the default route.
+- Both are on Auto. Explicit per-adapter band selections are honored and excluded from automatic pairing.
+- The full-scan adapter's permitted frequency set includes the popular adapter's permitted frequency set.
+  A dual-band adapter cannot serve as the full-scan partner for a tri-band adapter's 6 GHz work.
+- Recent local history can provide a smaller useful frequency set for the popular adapter.
+- Both adapters have returned a fresh, confirmed successful ordinary scan in this session. A request being
+  accepted, cached results alone or a timeout does not satisfy this condition.
+
+With no eligible pair, including zero or one USB adapter, ordinary scanning continues. **Needs two eligible
+USB adapters** means no suitable pair is available; plugging in two arbitrary adapters does not necessarily
+meet the conditions above. **Waiting for completed full USB scans** means a pair exists, but its successful
+ordinary scans have not yet been confirmed. **No usable history** also keeps ordinary scanning.
+
+Once active, the Hardware card names both roles, for example **Full: wlan1; popular: wlan2**. The role names
+identify the current session's interfaces. They are not fixed port assignments or a claim that an interface
+number will identify the same adapter after reconnecting. The selected pair stays stable for the session.
+An additional adapter does not move a working pair between radios.
+
+The full-scan adapter remains on ordinary scans throughout. Its latest confirmed completion must stay
+fresh. If it fails, disappears, changes identity or capabilities, or stops completing scans, the optional
+policy retires for that session. The popular adapter returns to ordinary scans only after its ownership
+cleanup is confirmed. A pending cleanup is not shown as successful restoration. Reconnecting an adapter
+does not repeatedly reacquire it during the same session; stop and start a new session to try the policy
+again. This fallback protects the full-scan path, but cannot promise uninterrupted RF reception during a
+device or driver failure.
+
+The built-in Wi-Fi retains its existing scan and internet role. Bluetooth retains the selected controller.
+Scout Cap retains its configured bands, role, GPIO connection and GPS connection. In particular, seeing
+Scout connected or its sweep counter increasing is not sufficient evidence to stop USB scans of 5 GHz.
+The policy neither reads the Scout serial port itself nor changes Scout firmware or plans.
+
+Diagnostics and saved Performance show **Mode: Full + popular (2 USB)** and **Full USB scan age**. That
+age measures time since the full-scan adapter's last confirmed ordinary scan completion. It is not the age
+of a network, proof that every channel received airtime, or proof that all networks were heard. Interface
+names remain excluded from exported performance metadata.
+
+The [coordinated scanning design](../design/coordinated-scanning.md) describes these boundaries and what a
+future complete channel-sharing implementation would need before reducing overlapping scan work.
 
 ## What full and priority sweeps mean
 

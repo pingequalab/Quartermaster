@@ -21,7 +21,7 @@ from quartermaster.logbook.timed_position import LATEST, OLDEST, TimedPositions,
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.lora import mesh, sx1262
-from quartermaster.radio import autoconnect, deepscan, managed_scan, selected_scan
+from quartermaster.radio import autoconnect, coordinated_scan, deepscan, managed_scan, selected_scan
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
 from quartermaster.system import faults, hardware, ownership, performance, powerguard, radio_choices
@@ -353,6 +353,7 @@ class Wardrive:
         self._selected_scans = None
         self._closed_selected_scans = None
         self._popular_channels = None
+        self._scan_policy_lock = threading.Lock()
         self._closed_scan_roles = None
         self._scan_recovery = None
         self._scan_recovery_blocked = set()
@@ -1048,10 +1049,14 @@ class Wardrive:
         self._set_aside(self.tracker.forget(limit, idle))
 
     def _follow_adapters(self):
+        if self._stop.is_set():
+            return
         if (self._hotplug or self._popular_channels is not None) and hasattr(self.fleet, "refresh"):
             try:
                 if self._hotplug:
                     self.adapters = hardware.wifi_adapters()
+                if self._stop.is_set():
+                    return
                 chosen = self._priority_roles(self._chosen_adapters())
                 self._sync_usb_connections(chosen)
                 if self._scan_recovery is not None:
@@ -1063,7 +1068,8 @@ class Wardrive:
                     chosen = self.deep.follow(ordinary, self.adapters, self._node_bands(), held=held) + selected
                 chosen = self._selected_roles(self._automatic_roles(chosen))
                 self._scanning = chosen
-                self.fleet.refresh(self._unparked(chosen))
+                if not self._stop.is_set():
+                    self.fleet.refresh(self._unparked(chosen))
             except OSError:
                 pass
 
@@ -1084,20 +1090,42 @@ class Wardrive:
         return plans.status if plans is not None else []
 
     def _selected_roles(self, adapters):
-        if self._selected_scans is None and any("scan_selection" in a for a in adapters):
-            self._selected_scans = selected_scan.Selections(held=lambda iface:
-                self._usb_connection_status().get(iface) in ("held", "already-blocked"))
-        result = self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
-        if getattr(self, "_popular_channels", None) is not None:
-            self._popular_channels.observe(result)
-        return result
+        with self._scan_policy_lock:
+            if self._stop.is_set():
+                return []
+            if self._selected_scans is None and any("scan_selection" in a for a in adapters):
+                self._selected_scans = selected_scan.Selections(held=lambda iface:
+                    self._usb_connection_status().get(iface) in ("held", "already-blocked"))
+            result = self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
+            if self._popular_channels is not None:
+                self._popular_channels.observe(result)
+            return result
 
     def _priority_roles(self, adapters):
-        if self.lora_only or self.cfg.get("wifi_channel_priority", "auto") != "popular":
+        policy = self.cfg.get("wifi_channel_priority", "auto")
+        if self.lora_only or policy not in ("popular", "coordinated"):
             return adapters
-        if self._popular_channels is None:
-            self._popular_channels = selected_scan.Popular(self.cfg, self.logs, active=self.owns_log)
-        return self._popular_channels.attach(adapters)
+        with self._scan_policy_lock:
+            if self._stop.is_set():
+                return []
+            if self._popular_channels is None:
+                factory = coordinated_scan.Coordinated if policy == "coordinated" else selected_scan.Popular
+                self._popular_channels = factory(self.cfg, self.logs, active=self.owns_log)
+            return self._popular_channels.attach(adapters)
+
+    def _close_scan_policies(self):
+        # Stop is set before this gate. In-flight discovery cannot create
+        # another reservation after cleanup takes ownership.
+        with self._scan_policy_lock:
+            selected = self._selected_scans
+            if selected is not None:
+                self._closed_selected_scans = selected
+                self._selected_scans = None
+            priority = self._popular_channels
+        if selected is not None:
+            _stop_source("Restoring selected Wi-Fi bands", selected.close)
+        if priority is not None:
+            _stop_source("Stopping channel priority", priority.close)
 
     def _channel_priority_status(self):
         priority = getattr(self, "_popular_channels", None)
@@ -1190,12 +1218,7 @@ class Wardrive:
             self._scan_roles = None
         if self._scan_recovery is not None:
             _stop_source("Restoring previous Wi-Fi scan ownership", self._scan_recovery.close)
-        if self._selected_scans is not None:
-            _stop_source("Restoring selected Wi-Fi bands", self._selected_scans.close)
-            self._closed_selected_scans = self._selected_scans
-            self._selected_scans = None
-        if self._popular_channels is not None:
-            _stop_source("Stopping channel priority", self._popular_channels.close)
+        self._close_scan_policies()
         self._close_usb_connections()
         for thread in self._threads:
             if thread.ident is not None:

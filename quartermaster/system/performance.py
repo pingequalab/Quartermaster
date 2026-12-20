@@ -25,6 +25,11 @@ def channel_priority_snapshot(status):
     if not isinstance(status, dict) or status.get("state") not in CHANNEL_PRIORITY_STATES:
         return None
     out = {"state": status["state"]}
+    if status.get("policy") == "coordinated":
+        out["policy"] = "coordinated"
+        age = status.get("anchor_age_seconds")
+        if type(age) in (int, float) and 0 <= age <= 31_536_000 and math.isfinite(age):
+            out["anchor_age_seconds"] = round(age, 1)
     if status.get("phase") in ("full", "priority"):
         out["phase"] = status["phase"]
     for key in ("full_sweeps", "priority_sweeps", "priority_passes", "history_channels"):

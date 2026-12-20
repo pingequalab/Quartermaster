@@ -25,7 +25,7 @@ from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.tracker import distance_m
 from quartermaster.logbook.timed_position import TimedPositions, timed
 from quartermaster.modes.engine import BANDS, DEFAULT_ROOT, MIN_FREE_BYTES, _ScoutSession, _stop_deep, _stop_source
-from quartermaster.radio import selected_scan, deepscan
+from quartermaster.radio import coordinated_scan, selected_scan, deepscan
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.system import radio_choices
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
@@ -105,6 +105,7 @@ class Recon:
         self._selected_scans = None
         self._closed_selected_scans = None
         self._popular_channels = None
+        self._scan_policy_lock = threading.Lock()
         self._scan_recovery = None
         self.sound = sound or AlertSound()
         self.clock = clock
@@ -263,23 +264,44 @@ class Recon:
         return plans.status if plans is not None else []
 
     def _reserve_selected(self, adapters):
-        if self._selected_scans is not None:
-            self._selected_scans.reserve(adapters)
+        with self._scan_policy_lock:
+            if not self._stop.is_set() and self._selected_scans is not None:
+                self._selected_scans.reserve(adapters)
 
     def _selected_roles(self, adapters):
-        if self._selected_scans is None and any("scan_selection" in a for a in adapters):
-            self._selected_scans = selected_scan.Selections()
-        result = self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
-        if getattr(self, "_popular_channels", None) is not None:
-            self._popular_channels.observe(result)
-        return result
+        with self._scan_policy_lock:
+            if self._stop.is_set():
+                return []
+            if self._selected_scans is None and any("scan_selection" in a for a in adapters):
+                self._selected_scans = selected_scan.Selections()
+            result = self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
+            if self._popular_channels is not None:
+                self._popular_channels.observe(result)
+            return result
 
     def _priority_roles(self, adapters):
-        if self.cfg.get("wifi_channel_priority", "auto") != "popular":
+        policy = self.cfg.get("wifi_channel_priority", "auto")
+        if policy not in ("popular", "coordinated"):
             return adapters
-        if self._popular_channels is None:
-            self._popular_channels = selected_scan.Popular(self.cfg, self.root / "logs")
-        return self._popular_channels.attach(adapters)
+        with self._scan_policy_lock:
+            if self._stop.is_set():
+                return []
+            if self._popular_channels is None:
+                factory = coordinated_scan.Coordinated if policy == "coordinated" else selected_scan.Popular
+                self._popular_channels = factory(self.cfg, self.root / "logs")
+            return self._popular_channels.attach(adapters)
+
+    def _close_scan_policies(self):
+        with self._scan_policy_lock:
+            selected = self._selected_scans
+            if selected is not None:
+                self._closed_selected_scans = selected
+                self._selected_scans = None
+            priority = self._popular_channels
+        if selected is not None:
+            _stop_source("Restoring Recon selected Wi-Fi bands", selected.close)
+        if priority is not None:
+            _stop_source("Stopping Recon channel priority", priority.close)
 
     def _channel_priority_status(self):
         priority = getattr(self, "_popular_channels", None)
@@ -350,12 +372,7 @@ class Recon:
             _stop_source("Stopping Recon Wi-Fi scans", self.fleet.stop)
         if self.deep is not None:
             _stop_deep(self.deep, "Stopping Deep scan in Recon")
-        if self._selected_scans is not None:
-            _stop_source("Restoring Recon selected Wi-Fi bands", self._selected_scans.close)
-            self._closed_selected_scans = self._selected_scans
-            self._selected_scans = None
-        if self._popular_channels is not None:
-            _stop_source("Stopping Recon channel priority", self._popular_channels.close)
+        self._close_scan_policies()
         if self._scan_recovery is not None:
             _stop_source("Restoring previous Recon scan ownership", self._scan_recovery.close)
         deadline = time.monotonic() + STOP_TIMEOUT

@@ -696,6 +696,11 @@ class SquareUI:
             detail, color = ui_message("Stop %s to change this.") % locked, AMBER
         elif helper := screen.helper_words(app, key):
             detail, color = ui_message("Helper: ") + helper, AMBER
+        elif key == "wifi_channel_priority" and app.cfg.get(key) in ("popular", "coordinated") and any(
+                app.cfg.get(option) for option in ("deep_scan", "direct_scan", "radio_tuning")):
+            detail, color = ui_message("Needs Monitor, Direct scans and Radio tuning Off"), AMBER
+        elif key == "wifi_channel_priority" and app.cfg.get(key) == "coordinated":
+            detail = ui_message("One USB keeps full scans; a second revisits learned channels with full sweeps.")
         if self.handheld and key == "auto_upload":
             detail = detail.replace("the Pi", "the R36MAX")
         detail = self.control_words(detail)

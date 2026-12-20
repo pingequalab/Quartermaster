@@ -124,13 +124,13 @@ class Hardware(Screen):
                         card.update(detail=ui_message("Requested: %s") % assignment_words(radio_choices.label(assigned)),
                                     right=ui_message("Waiting") if status is not None or app.recon_running else "")
             cards.append(card)
-        if app.cfg.get("wifi_channel_priority") == "popular":
+        if app.cfg.get("wifi_channel_priority") in ("popular", "coordinated"):
             from quartermaster.ui.channel_priority import hardware_detail, phase_words, state_words
             interface = priority.get("interface", "")
             interface = interface if isinstance(interface, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface) else ""
             active = priority.get("state") == "active"
-            explained = active or bool(priority.get("failure_phase")) or priority.get("reason") == \
-                "Preparing popular channels; ordinary scans continue"
+            explained = active or bool(priority.get("failure_phase")) or priority.get("policy") == "coordinated" or \
+                priority.get("reason") == "Preparing popular channels; ordinary scans continue"
             cards.append({"tag": "WIFI", "color": GOLD, "title": ui_message("Channel priority") +
                           (" · " + interface if interface else ""),
                           "right": phase_words(priority) if active else "",

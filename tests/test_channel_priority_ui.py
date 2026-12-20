@@ -26,13 +26,14 @@ from tests.test_radio_assignments import USB
 from tests.test_ui import make_app
 
 
-def test_channel_priority_default_and_saved_value(tmp_path):
+@pytest.mark.parametrize("value", ["popular", "coordinated"])
+def test_channel_priority_default_and_saved_value(tmp_path, value):
     path = tmp_path / "config.json"
     cfg = config.load(path)
     assert cfg["wifi_channel_priority"] == "auto"
-    cfg["wifi_channel_priority"] = "popular"
+    cfg["wifi_channel_priority"] = value
     config.save(cfg, path)
-    assert config.load(path)["wifi_channel_priority"] == "popular"
+    assert config.load(path)["wifi_channel_priority"] == value
 
 
 @pytest.mark.parametrize("value", ["fast", "5+6", True, ["popular"], None])
@@ -43,7 +44,8 @@ def test_channel_priority_invalid_saved_value_uses_auto(tmp_path, value):
 
 
 @pytest.mark.parametrize("activity", ["wardrive", "recon", "saving", "recon-stopping", "gps-wait"])
-def test_channel_priority_cannot_change_until_activity_is_idle(tmp_path, activity):
+@pytest.mark.parametrize("value", ["popular", "coordinated"])
+def test_channel_priority_cannot_change_until_activity_is_idle(tmp_path, activity, value):
     app = make_app(tmp_path)
     if activity in ("wardrive", "saving"):
         app.drive = SimpleNamespace(state="running" if activity == "wardrive" else "stopping")
@@ -53,7 +55,7 @@ def test_channel_priority_cannot_change_until_activity_is_idle(tmp_path, activit
         app._drive_waits = True
     try:
         assert Settings().locked(app, "wifi_channel_priority")
-        app.change("wifi_channel_priority", "popular")
+        app.change("wifi_channel_priority", value)
         assert app.cfg["wifi_channel_priority"] == "auto"
     finally:
         app.drive = None
@@ -62,25 +64,27 @@ def test_channel_priority_cannot_change_until_activity_is_idle(tmp_path, activit
         app.shutdown()
 
 
-def test_channel_priority_idle_change_only_updates_requested_setting(tmp_path):
+@pytest.mark.parametrize("value", ["popular", "coordinated"])
+def test_channel_priority_idle_change_only_updates_requested_setting(tmp_path, value):
     app = make_app(tmp_path, deep_scan=False, ble=True)
     before = dict(app.cfg)
     try:
-        app.change("wifi_channel_priority", "popular")
-        assert app.cfg == dict(before, wifi_channel_priority="popular")
-        assert app.recon.cfg["wifi_channel_priority"] == "popular"
-        assert config.load(tmp_path / "config.json")["wifi_channel_priority"] == "popular"
+        app.change("wifi_channel_priority", value)
+        assert app.cfg == dict(before, wifi_channel_priority=value)
+        assert app.recon.cfg["wifi_channel_priority"] == value
+        assert config.load(tmp_path / "config.json")["wifi_channel_priority"] == value
         app.change("wifi_channel_priority", "auto")
         assert app.cfg == before
     finally:
         app.shutdown()
 
 
-def test_channel_priority_failed_save_does_not_change_recon(tmp_path, monkeypatch):
+@pytest.mark.parametrize("value", ["popular", "coordinated"])
+def test_channel_priority_failed_save_does_not_change_recon(tmp_path, monkeypatch, value):
     app = make_app(tmp_path)
     try:
         monkeypatch.setattr(app, "save", lambda: False)
-        app.change("wifi_channel_priority", "popular")
+        app.change("wifi_channel_priority", value)
         assert app.cfg["wifi_channel_priority"] == app.recon.cfg["wifi_channel_priority"] == "auto"
     finally:
         app.shutdown()
@@ -165,3 +169,73 @@ def test_priority_words_distinguish_missing_history_and_unavailable_without_raw_
     assert state_words("failed") == "Unavailable"
     assert state_words(["private"]) == "Unavailable"
     assert phase_words({"state": "active", "phase": ["private"]}) == "Scanning"
+
+
+@pytest.mark.parametrize("reason,expected", [
+    ("Waiting for two eligible USB adapters", "Needs two eligible USB adapters"),
+    ("Waiting for completed full USB scans", "Waiting for completed full USB scans"),
+    ("private driver output", "Waiting"),
+])
+def test_coordinated_waiting_never_claims_live_coverage_or_exposes_raw_reason(reason, expected):
+    status = {"policy": "coordinated", "state": "pending", "reason": reason,
+              "interface": "wlan1", "anchor_interface": "wlan2"}
+    assert phase_words(status) == expected
+    assert hardware_detail(status) == expected
+
+
+def test_coordinated_empty_history_does_not_invent_a_missing_adapter():
+    status = {"policy": "coordinated", "state": "no-history", "reason": "Waiting for two eligible USB adapters"}
+    assert phase_words(status) == hardware_detail(status) == "No usable history"
+
+
+@pytest.mark.parametrize("anchor,popular", [
+    ("wlan2", "wlan2"), ("private\nname", "wlan1"), (None, "wlan1"),
+    ("wlan2", ["wlan1"]), ("wlan2", "a" * 16), ("", "wlan1"),
+])
+def test_coordinated_ui_rejects_invalid_or_shared_roles(anchor, popular):
+    assert hardware_detail({"policy": "coordinated", "state": "active", "anchor_interface": anchor,
+                            "interface": popular}) == "Unavailable"
+
+
+@pytest.mark.parametrize("kind", ["wardrive", "recon"])
+def test_coordinated_hardware_names_roles_only_after_activation(tmp_path, monkeypatch, kind):
+    app = make_app(tmp_path, hw=Hardware(adapters=[USB]), wifi_channel_priority="coordinated")
+    status = {"policy": "coordinated", "state": "active", "phase": "priority",
+              "interface": "wlan1", "anchor_interface": "wlan2"}
+    if kind == "wardrive":
+        app.drive = SimpleNamespace(state="running", status=lambda: {"adapters": []},
+                                    _channel_priority_status=lambda: status)
+    else:
+        app.recon.state = "running"
+        monkeypatch.setattr(app.recon, "_channel_priority_status", lambda: status)
+    try:
+        card = next(c for c in screens.Hardware().cards(app) if c["title"].startswith("Channel priority"))
+        assert card["detail"] == "Full: wlan2; popular: wlan1"
+        assert card["right"] == "Priority sweep"
+        status.update(state="pending", reason="Waiting for completed full USB scans")
+        card = next(c for c in screens.Hardware().cards(app) if c["title"].startswith("Channel priority"))
+        assert card["detail"] == "Waiting for completed full USB scans"
+        assert card["right"] == ""
+    finally:
+        app.drive = None
+        app.recon.state = "idle"
+        app.shutdown()
+
+
+def test_coordinated_anchor_failure_can_report_confirmed_ordinary_restoration():
+    status = {"policy": "coordinated", "state": "failed", "failure_phase": "preflight",
+              "failure_category": "identity", "ordinary_restored": True,
+              "reason": "Full-band USB coverage is unavailable; ordinary scans restored"}
+    assert hardware_detail(status) == "Auto restored: preflight / identity"
+    status.update(state="pending", ordinary_restored=False)
+    assert hardware_detail(status) == "Failure: preflight / identity"
+
+
+def test_coordinated_performance_shows_policy_and_age_without_identifiers():
+    status = {"state": "active", "policy": "coordinated", "phase": "priority",
+              "anchor_age_seconds": 8.7, "anchor_interface": "private-anchor", "interface": "private-priority"}
+    report = {"seconds": 60, "channel_priority": performance.channel_priority_snapshot(status)}
+    rows = drive_rows(report)
+    assert ("Mode", "Full + popular (2 USB)") in rows
+    assert ("Full USB scan age", "8 s") in rows
+    assert "private" not in str(rows)
