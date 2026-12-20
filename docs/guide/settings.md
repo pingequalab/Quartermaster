@@ -17,7 +17,7 @@ Defaults are shown in **bold**.
 | Setting | Choices | What it does |
 | --- | --- | --- |
 | Wi-Fi adapters | **All**, USB only, Built-in only | Which Wi-Fi radios scan. All uses every adapter at once. |
-| Radio assignments | Wi-Fi: **Auto** or **Disabled**. Bluetooth: **Auto**, **Use this radio**, or **Disabled** | Wi-Fi scans supported bands automatically. Bluetooth controller selection remains separate. [Automatic Wi-Fi and radio choices](wifi-adapters.md#automatic-wi-fi-and-radio-choices). |
+| Radio assignments | Wi-Fi: **Auto**, **All supported bands**, supported USB band subsets, or **Disabled**. Bluetooth: **Auto**, **Use this radio**, or **Disabled** | Auto keeps automatic allocation. Explicit USB limits require an available adapter; they do not turn on Monitor mode. Bluetooth remains separate. [Automatic Wi-Fi and radio choices](wifi-adapters.md#automatic-wi-fi-and-radio-choices). |
 | Wi-Fi bands kept | **All**, 2.4 GHz, 5 GHz, 6 GHz, 5 + 6 GHz | Networks on other bands are left out of the log. |
 | Pause between sweeps | **None**, 1 s, 3 s, 10 s | A rest between scans. None finds the most. A pause saves battery. |
 | Power guard | **On**, Off | Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going. See [Power](power.md). |

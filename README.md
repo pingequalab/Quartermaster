@@ -154,6 +154,7 @@ New to Quartermaster? The [user guide](docs/guide/README.md) explains everything
 - [Top-port USB expansion board](docs/guide/top-port-usb.md) · [CardConverter V2 integration work](docs/guide/cardconverter-v2.md) · [BabelFin comparison and bench checks](docs/guide/babelfin.md)
 - [PALPack USB scanner and GPIO GPS](docs/guide/palpack.md): opt-in CardputerZero development profile.
 - [Drive Alerts and Recon](docs/guide/alerts.md) · [Nodes](docs/guide/nodes.md) · [Biscuit node](docs/guide/biscuit.md) · [JCMK node](docs/guide/jcmk.md) · [Aircraft and LoRa mesh](docs/guide/aircraft-and-lora.md) · [LoRa messaging and SDR checks in 1.5.3](docs/guide/radio-1.5.3.md) · [Uploads](docs/guide/uploads.md) · [Stats](docs/guide/stats.md)
+- [Detection sources and confidence](docs/guide/detection-review.md): reviewed signatures, attribution and the limits of vendor evidence.
 - [Files and logs](docs/guide/files.md) · [Troubleshooting](docs/guide/troubleshooting.md) · [License and credits](docs/guide/license.md)
 - [WiGLE stuck on Waiting with a clock error](docs/guide/uploads.md#wigle-clock-error) · [Built-in Bluetooth on Gh0st OS](docs/guide/troubleshooting.md#built-in-bluetooth-on-gh0st-os)
 
@@ -968,7 +969,7 @@ Your nodes, flashing a node and the two node modes are not in Settings. They are
 | Section | Setting | Choices | Default |
 | --- | --- | --- | --- |
 | Scanning | Wi-Fi adapters | All, USB only, Built-in only | All |
-| | Radio assignments | Enable/disable Wi-Fi radios or select a Bluetooth controller | Auto for every radio |
+| | Radio assignments | Choose Wi-Fi bands per adapter or select a Bluetooth controller | Auto for every radio |
 | | Wi-Fi bands kept | All, 2.4 GHz, 5 GHz, 6 GHz, 5 + 6 GHz | All |
 | | Pause between sweeps | None, 1 s, 3 s, 10 s | None |
 | | Power guard | On, Off | On |

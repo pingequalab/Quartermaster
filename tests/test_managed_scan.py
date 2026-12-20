@@ -370,7 +370,7 @@ def test_socket_end_and_invalid_requests_restore_the_lease(ending):
     elif ending == "eof":
         parent.close()
     else:
-        ms._send(parent, {"cmd": "close"} if ending == "close" else {"cmd": "scan", "freqs": [2412]})
+        ms._send(parent, {"cmd": "close"} if ending == "close" else {"cmd": "scan", "freqs": [2400]})
         assert ms._receive(parent, ms.MAX_REPLY)["state"] in ("restored", "fallback")
         parent.close()
     thread.join(3)

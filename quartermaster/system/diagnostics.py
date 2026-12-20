@@ -16,6 +16,7 @@ USB_CONNECTION_STATES = ("pending", "held", "already-blocked", "connected", "unm
                          "user-override", "error", "restore-pending", "restored")
 WIFI_ROLE_STATES = ("pending", "all-bands", "5+6", "helper-unavailable", "waiting-for-reservation",
                    "fallback", "restore-pending", "restored")
+WIFI_SELECTION_STATES = ("active", "pending", "failed", "stopped")
 
 
 def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
@@ -52,6 +53,19 @@ def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
             state = scan_roles().get("state")
             if state in WIFI_ROLE_STATES:
                 found["wifi_allocation"] = {"state": state}
+    source = max((s for s in (drive, recon) if s is not None),
+                 key=lambda s: getattr(s, "state", "") in ("running", "stopping"), default=None)
+    selected_status = getattr(source, "_selected_scan_status", None)
+    if callable(selected_status):
+        selections = selected_status()
+        if isinstance(selections, list) and selections:
+            # Export bounded enum totals, not adapter IDs, names, or raw failures.
+            counts = dict.fromkeys(WIFI_SELECTION_STATES, 0)
+            for row in selections[:32]:
+                state = row.get("state") if isinstance(row, dict) else None
+                if isinstance(state, str) and state in counts:
+                    counts[state] += 1
+            found["wifi_selections"] = counts
     candidates = [(getattr(source, "state", "") in ("running", "stopping"),
                    getattr(source.deep, "debug_report_at", 0.0), source.deep)
                   for source in (drive, recon) if getattr(getattr(source, "deep", None), "debug", False) is True]

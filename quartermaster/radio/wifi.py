@@ -484,8 +484,14 @@ class AdapterScanner:
                 return []
             self.active_policy = self.scan_adapter.get("scan_policy", "auto")
             self.active_bands = list(self.scan_adapter.get("scan_bands", self.scan_adapter.get("bands", [])))
-            return self._scan()
+            result = self._scan()
+            succeeded = getattr(plan, "succeeded", None) if "scan_selection" in source else None
+            if succeeded is not None:
+                succeeded(self.scan_adapter)
+            return result
         except Exception as exc:
+            if "scan_selection" in source:
+                self.active_policy, self.active_bands = "selected-pending", []
             if plan is not None:
                 plan.failed(self.scan_adapter, exc)
             raise
@@ -505,9 +511,11 @@ class AdapterScanner:
         helper = adapter.get("helper")
         if helper is not None:
             text = self._helper_sweep(helper)
-        if text is None and adapter.get("scan_policy") == "auto-highband":
+        if text is None and adapter.get("scan_policy") in ("auto-highband", "selected-bands"):
             self.scan_policy_failed = True
-            raise ScanUnavailable(self._helper_error or "Automatic band scan unavailable; restoring Auto")
+            raise ScanUnavailable(self._helper_error or ("Selected-band scan unavailable; waiting for recovery"
+                                  if adapter.get("scan_policy") == "selected-bands" else
+                                  "Automatic band scan unavailable; restoring Auto"))
         if text is None and not shutil.which("iw"):
             raise ScanUnavailable("The iw tool is missing")
         if text is None and self.direct is not False:
@@ -578,7 +586,7 @@ class AdapterScanner:
         args = {"iface": self.interface}
         if freqs is not None:
             args["freqs"] = list(freqs)
-        if self.scan_adapter.get("scan_policy") == "auto-highband":
+        if self.scan_adapter.get("scan_policy") in ("auto-highband", "selected-bands"):
             # This lease's helper owns trigger, per-interface completion and
             # dump. App-side iw events may still describe the preceding NM
             # sweep, so they cannot add waits or retrigger this request.

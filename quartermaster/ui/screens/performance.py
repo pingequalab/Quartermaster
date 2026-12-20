@@ -129,7 +129,15 @@ class Diagnostics(Details):
                     "waiting-for-reservation": ui_message("Waiting"), "restore-pending": ui_message("Recovery"),
                     "restored": ui_message("Restored"), "helper-unavailable": ui_message("Unavailable")}.get(
                         state, ui_message("All"))
-            rows += [(ui_message("Radio assignments"), text)]
+            title = ui_message("Automatic allocation") if "wifi_selections" in found else ui_message("Radio assignments")
+            rows += [(title, text)]
+        if "wifi_selections" in found:
+            counts = found["wifi_selections"]
+            rows += [("", ui_message("Selected Wi-Fi adapters"), GOLD),
+                     (ui_message("Ready"), str(counts["active"])),
+                     (ui_message("Waiting"), str(counts["pending"])),
+                     (ui_message("Unavailable"), str(counts["failed"])),
+                     (ui_message("Stopped"), str(counts["stopped"]))]
         return rows
 
     def handle(self, key, app):

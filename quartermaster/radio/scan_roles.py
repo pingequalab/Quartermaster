@@ -12,7 +12,7 @@ class Roles:
 
     def __init__(self, adapters, *, connect=helper_client.connect, proxy=managed_scan.Proxy, clock=time.monotonic,
                  held=lambda iface: False):
-        self.adapters = list(adapters)
+        self.adapters = [a for a in adapters if "scan_selection" not in a]
         self.connect, self.proxy_class, self.clock = connect, proxy, clock
         self.held = held
         self.lock = threading.RLock()
@@ -37,7 +37,7 @@ class Roles:
 
     def attach(self, adapters, available=None):
         with self.lock:
-            self.adapters = list(adapters if available is None else available)
+            self.adapters = [a for a in (adapters if available is None else available) if "scan_selection" not in a]
             # Discovery can be attempted once for a newly connected eligible device.
             # A failed identity stays blocked for this recording.
             if self.assignment is None and not self.eligible(self.adapters):
@@ -45,7 +45,8 @@ class Roles:
                 self.discovery_attempts = 0
                 self.next_discovery = 0.0
                 return list(adapters)
-            return [dict(a, scan_plan=self) if a.get("external") is True else a for a in adapters]
+            return [dict(a, scan_plan=self) if a.get("external") is True and "scan_selection" not in a else a
+                    for a in adapters]
 
     def _discover(self):
         with self.lock:

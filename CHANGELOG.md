@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased adapter choices and passive detection updates
+
+- **Per-adapter Wi-Fi bands.** Restore capability-based band choices through Radio assignments and Hardware. Auto keeps the existing allocation policy; All supported bands is a distinct explicit choice. Only compatible USB adapters offer narrower band sets. Preferences follow stable hardware identity, cannot be edited during scanning, and do not reactivate retired unversioned selections.
+- **Independent scan ownership.** Restricted USB scanners use separate persistent managed-mode leases and recovery journals. A radio already carrying a connection is protected. Acquisition and retry are bounded; an unavailable selected band is reported without silently scanning different bands. Explicit choices stay on the normal scan path when other Auto adapters use Monitor mode.
+- **Assignment visibility.** Hardware distinguishes requested bands from active scan bands. Diagnostics reports bounded readiness counts without exporting adapter identities or raw error text. Wardrive and Recon release owned scanning state during shutdown and recover unfinished leases before reuse.
+- **Passive detection coverage.** Add the reviewed vendor prefixes and Bluetooth camera identifiers from SquachWatch-CYD's public development source, with conservative evidence grades and existing alert preferences. Strict wardriver bridge names are weak hints. Broad or ambiguous signatures and a new recorder category are deferred. See the [detection review](docs/guide/detection-review.md) for sources, individual rules and limitations.
+
+These changes are local test candidates. Physical adapter compatibility, scan efficiency and long-duration Scout/GPS operation require device acceptance. They do not change the default Monitor setting or install firmware on connected devices.
+
 ## Unreleased network name improvements
 
 - **Remembered Wi-Fi names.** Keep a bounded private history of names actually observed for exact access-point addresses. Hidden sightings can display a clearly marked historical name between sessions. Historical hints do not fill recording SSIDs, change device counts or provide alert evidence. Loading and grouped persistence run outside scan callbacks.
@@ -12,7 +21,7 @@ These local changes preserve the scan candidate's radio allocation, scan timing,
 
 - **Scan completion notifications.** Wake the waiting adapter directly when its kernel scan event arrives. Keep the existing request spacing, deadlines, partial-result delivery and fallback polling. Each adapter retains its own worker.
 - **Persistent NetworkManager requests.** Reuse a private D-Bus connection per adapter for ordinary `RequestScan({})` calls. Fall back to the existing command when the request could not be sent. A lost reply does not immediately send a duplicate request.
-- **Automatic CardputerZero radio allocation.** With Monitor, Direct scans and Radio tuning off, all results retained, and an enabled built-in 2.4 GHz scanner, one eligible tri-band USB adapter can scan all permitted 5 and 6 GHz frequencies. Other USB adapters retain ordinary all-band scans. The selected adapter requires a confirmed automatic-connection hold, an exclusive scan lease and a compatible radio helper. Manual per-adapter band selection remains removed.
+- **Automatic CardputerZero radio allocation.** With Monitor, Direct scans and Radio tuning off, all results retained, and an enabled built-in 2.4 GHz scanner, one eligible tri-band USB adapter can scan all permitted 5 and 6 GHz frequencies. Other USB adapters retain ordinary all-band scans. The selected adapter requires a confirmed automatic-connection hold, an exclusive scan lease and a compatible radio helper.
 - **Ownership and recovery.** The selected USB radio temporarily leaves NetworkManager management while retaining the normal wireless interface type. The helper matches scan completion to that interface, drains work before returning ownership and retains recovery state when cleanup is uncertain. Connected and routed adapters remain protected. Diagnostics and Hardware distinguish active high-band scanning from pending recovery.
 - **Built-in Bluetooth preference.** CardputerZero Wardrive prefers the internal controller in Auto when it is available. Explicit controller selections and disabled radios retain precedence; a missing built-in controller can still fall back to an eligible USB controller.
 

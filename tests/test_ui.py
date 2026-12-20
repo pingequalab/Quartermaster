@@ -711,6 +711,9 @@ def test_wardrive_without_gps_says_why_nothing_is_logged(tmp_path, drawn):
     assert "wlan0" in screen_text(app, drawn) and app.screen.top == 3
     assert app.screen.cards(app)[app.screen.top]["radio"]["interface"] == "wlan0"
     press(app, "ENTER")
+    assert isinstance(app.screen, screens.Picker)
+    assert app.cfg["radio_assignments"] == {}
+    press(app, "ESC")
     assert isinstance(app.screen, screens.Hardware) and app.screen.top == 3
     assert app.cfg["radio_assignments"] == {}
 

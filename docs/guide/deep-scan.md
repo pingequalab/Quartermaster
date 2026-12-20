@@ -123,6 +123,8 @@ the capability. No country, regulatory setting, or disabled channel is changed.
 
 - Keep **Wi-Fi adapters** on **All** or **USB only** so the radios are included. A radio set to **Disabled** in
   Radio assignments remains disabled. **Wi-Fi bands kept** still controls which received networks are recorded.
+- Keep each adapter's Radio assignment on **Auto** to include it in monitor planning. An explicit band choice,
+  including All supported bands, keeps that adapter on normal managed scans and leaves other Auto radios eligible.
 - A connected USB radio or one carrying the default route keeps its ordinary scanning and connection. Internal Wi-Fi
   stays managed for internet access. GPS, Scout, Bluetooth and ESP32 node choices are unchanged.
 - **Hardware** marks listening radios as Debug. **Settings > Diagnostics** shows each monitor's enabled channels,

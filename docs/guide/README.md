@@ -38,6 +38,7 @@ A few words used everywhere in this guide:
 - [Recording durability and recovery](recording-recovery.md): recording protections for interrupted saves and large log details.
 - [Deep scan and the radio helper](deep-scan.md)
 - [Drive Alerts and Recon](alerts.md): warnings about cameras, trackers and more.
+- [Detection sources and confidence](detection-review.md): reviewed signatures, attribution and the limits of vendor evidence.
 - [Nodes](nodes.md): extra ESP32-C5, C3, C6 and S3 scanners, plugged in or wireless.
 - [PINGEQUA Scout Cap](../Scout-Cap.md): board and firmware links, factory connection checks, experimental USB nodes, GPIO trial setup and acceptance limits.
 - [Scout GPIO identification trial](../Scout-GPIO-Trial.md): optional one-boot setup and rollback for the exact tested CardputerZero profile.

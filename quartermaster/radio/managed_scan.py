@@ -25,6 +25,8 @@ from quartermaster.radio import autoconnect as ac
 from quartermaster.radio import helper_client
 
 FEATURE = "exclusive_scan_v1"
+SELECTED_FEATURE = "selected_scan_v1"
+JOURNAL_KEY = re.compile(r"[0-9a-f]{32}\Z")
 MAX_REPLY = 8 * 1024 * 1024
 MAX_REQUEST = 8192
 RPC_TIMEOUT = 50.0
@@ -40,7 +42,8 @@ class Declined(RuntimeError):
 
 
 class Lease:
-    def __init__(self, system, journal, connect=helper_client.connect, sleep=time.sleep):
+    def __init__(self, system, journal, connect=helper_client.connect, sleep=time.sleep, feature=FEATURE):
+        self.feature = feature
         self.system, self.journal, self.connect, self.sleep = system, journal, connect, sleep
         self.client = None
         self.row = None
@@ -66,7 +69,7 @@ class Lease:
             client, _, _ = self.connect()
             if client is None:
                 raise Declined("Radio helper unavailable; scanning all bands")
-            if FEATURE not in (getattr(client, "features", None) or ()):
+            if self.feature not in (getattr(client, "features", None) or ()):
                 client.close()
                 raise Declined("Radio helper update needed; scanning all bands")
             self.client = client
@@ -265,7 +268,7 @@ def serve(sock, lease):
                 elif command == "scan" and set(request) == {"cmd", "freqs"}:
                     freqs = request["freqs"]
                     if (not isinstance(freqs, list) or not 0 < len(freqs) <= 256 or
-                            any(type(f) is not int or not 4900 <= f <= 7125 for f in freqs)):
+                            any(type(f) is not int or not (2412 <= f <= 2484 or 4900 <= f <= 7125) for f in freqs)):
                         raise ValueError("Invalid USB scan frequencies")
                     result = lease.scan(freqs)
                 else:
@@ -290,16 +293,24 @@ def serve(sock, lease):
             pass  # The durable journal is recovered before a future lease.
 
 
-def worker(fd):
+def journal_directory(key=None):
+    if key is not None and (not isinstance(key, str) or not JOURNAL_KEY.fullmatch(key)):
+        raise ValueError("Invalid USB scan journal identity")
+    suffix = "-" + key if key is not None else ""
+    return Path(tempfile.gettempdir()) / ("quartermaster-managed-scan-%d%s" % (os.getuid(), suffix))
+
+
+def worker(fd, key=None):
     sock, journal, system = socket.socket(fileno=fd), None, None
     def stopped(*_):
         raise SystemExit
     signal.signal(signal.SIGTERM, stopped)
     signal.signal(signal.SIGINT, stopped)
     try:
-        directory = Path(tempfile.gettempdir()) / ("quartermaster-managed-scan-%d" % os.getuid())
+        directory = journal_directory(key)
         journal, system = ac.Journal(directory), ac.System()
-        serve(sock, Lease(system, journal))
+        lease = Lease(system, journal, feature=SELECTED_FEATURE) if key is not None else Lease(system, journal)
+        serve(sock, lease)
     except (OSError, ValueError, Pending, ac.Unavailable, ac.BusGone):
         try:
             _send(sock, {"state": "pending"})
@@ -318,7 +329,9 @@ class Proxy:
 
     features = frozenset({"scan_freqs"})
 
-    def __init__(self, iface, *, expected_phy=None, expected_ifindex=None):
+    def __init__(self, iface, *, expected_phy=None, expected_ifindex=None, journal_key=None):
+        journal_directory(journal_key)  # Validate before starting a child.
+        self.journal_key = journal_key
         self.iface, self.sock, self.process = iface, None, None
         self.expected_phy, self.expected_ifindex = expected_phy, expected_ifindex
         self.state = "new"
@@ -344,11 +357,14 @@ class Proxy:
         if state == "pending":
             raise Pending("USB scan ownership restoration pending")
         if state == "fallback":
-            raise Declined("Automatic band split unavailable; scanning all bands")
+            raise Declined("Selected-band scan unavailable; waiting for recovery" if self.journal_key is not None else
+                           "Automatic band split unavailable; scanning all bands")
         return result
 
-    def open(self):
+    def open(self, *, cancelled=lambda: False):
         with self.lock:
+            if cancelled():
+                raise Pending("Wi-Fi scans are stopping")
             if self.state == "ready":
                 return
             if (not isinstance(self.expected_phy, str) or not PHY.fullmatch(self.expected_phy) or
@@ -368,7 +384,8 @@ class Proxy:
         parent, child = socket.socketpair()
         try:
             self.process = subprocess.Popen(
-                [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker", str(child.fileno())],
+                [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker", str(child.fileno())] +
+                ([self.journal_key] if self.journal_key is not None else []),
                 pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True)
             self.sock = parent
@@ -562,5 +579,5 @@ class Recovery:
             self.thread.start()
 
 
-if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--worker":
-    worker(int(sys.argv[2]))
+if __name__ == "__main__" and len(sys.argv) in (3, 4) and sys.argv[1] == "--worker":
+    worker(int(sys.argv[2]), sys.argv[3] if len(sys.argv) == 4 else None)

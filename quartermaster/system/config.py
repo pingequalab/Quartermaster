@@ -61,7 +61,7 @@ SECTIONS = [
         ("usb_warn_ma", ui_message("USB load warning"), [(1000, "1,000 mA"), (1500, "1,500 mA")],
          ui_message("Warn above this estimated USB load. Port capacity and Power guard protections stay the same.")),
         ("radio_assignments", ui_message("Radio assignments"), None,
-         ui_message("Enable Wi-Fi radios or choose a Bluetooth controller. Wi-Fi scans supported bands automatically.")),
+         ui_message("Choose Wi-Fi scan bands per adapter or a Bluetooth controller. Auto keeps automatic allocation.")),
     ]),
     (ui_message("DEEP SCAN"), [
         ("deep_scan", ui_message("USB monitor mode"), [(False, ui_message("Off")), (True, ui_message("On")), ("debug", ui_message("Debug all USB"))],

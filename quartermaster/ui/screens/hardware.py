@@ -26,11 +26,11 @@ class Hardware(Screen):
         self.offset = 0
 
     def selectable_radio(self, app):
-        """Hardware shows Wi-Fi capabilities without opening a band assignment picker."""
+        """Choose the focused physical host radio; activity guards live in the picker."""
         cards = self.cards(app)
         card = cards[min(self.top, len(cards) - 1)] if cards else {}
         radio = card.get("radio")
-        return radio if radio and "interface" not in radio else None
+        return radio
 
     def hints(self, app):
         hints = [("OK", ui_message("Choose"))] if self.selectable_radio(app) is not None else []
@@ -81,7 +81,8 @@ class Hardware(Screen):
             elif adapter["interface"] in joining:
                 card.update(detail=ui_message("Starts listening in a moment"), right="")
             elif live and live.get("error"):
-                card.update(bands=(), detail=live["error"], detail_color=AMBER, right="")
+                from quartermaster.ui.screens.radio_assignments import scan_error_words
+                card.update(bands=(), detail=scan_error_words(live["error"]), detail_color=AMBER, right="")
             elif live:
                 card["right"] = plural(live.get("sweeps") or 0, "sweep")
                 if live.get("active_policy") == "auto-highband":
@@ -92,10 +93,18 @@ class Hardware(Screen):
                 card.update(self.deep_words(adapter, deep, monitor))
             assigned = radio_choices.choice(app.cfg, adapter)
             if assigned != "auto":
-                card["bands"] = live.get("bands", ()) if live else ()
-                if not card.get("detail"):
-                    card.update(detail=radio_choices.label(assigned) + (ui_message(" · normal scans") if assigned != "off" else ""),
-                                right="")
+                if assigned == "off":
+                    card.update(bands=(), detail=ui_message("Disabled for wardrive and Recon"), right="")
+                else:
+                    # Requested bands are not evidence of an active scan. Pending,
+                    # failed and recovery states retain their own explanations.
+                    active = live and not card.get("detail")
+                    card["bands"] = (live.get("active_bands", live.get("bands", ()) if assigned == "all" else ())
+                                     if active else ())
+                    if not card.get("detail") and not card["bands"]:
+                        from quartermaster.ui.screens.radio_assignments import assignment_words
+                        card.update(detail=ui_message("Requested: %s") % assignment_words(radio_choices.label(assigned)),
+                                    right=ui_message("Waiting") if status is not None or app.recon_running else "")
             cards.append(card)
         shown = {a["interface"] for a in app.hw.adapters}
         if deep is not None and monitor is not None and monitor.get("interface") not in shown:

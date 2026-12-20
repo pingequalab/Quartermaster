@@ -20,7 +20,7 @@ from quartermaster.logbook.timed_position import TimedPositions, timed
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.lora import mesh, sx1262
-from quartermaster.radio import autoconnect, deepscan, managed_scan, scan_roles
+from quartermaster.radio import autoconnect, deepscan, managed_scan, scan_roles, selected_scan
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
 from quartermaster.system import faults, hardware, ownership, performance, powerguard, radio_choices
@@ -310,6 +310,8 @@ class Wardrive:
         self._usb_connection_errors = {}
         self._usb_connection_lock = threading.Lock()
         self._scan_roles = None
+        self._selected_scans = None
+        self._closed_selected_scans = None
         self._closed_scan_roles = None
         self._scan_recovery = None
         self._scan_recovery_blocked = set()
@@ -428,6 +430,7 @@ class Wardrive:
         self.write_fault = ""
         self._stop.clear()
         self._closed_scan_roles = None
+        self._closed_selected_scans = None
         self._scan_recovery_blocked.clear()
         with self._usb_connection_lock:
             self._usb_closed_connections = None
@@ -435,12 +438,12 @@ class Wardrive:
         self._started, self._stopped = None, None
         self.waiting, self._waited_at = True, None
         self._sync_usb_connections(chosen)
-        if self.display_profile == "cardputer" and not self.lora_only:
-            self._scan_recovery = managed_scan.Recovery(selected=[a["interface"] for a in chosen if a.get("external")])
+        if not self.lora_only:
+            self._scan_recovery = selected_scan.RecoveryGroup(factory=managed_scan.Recovery,selected=[a["interface"] for a in chosen if a.get("external")])
             chosen = self._recovered_adapters(chosen)
         plan = self._guard_on(chosen)
         chosen = self._scanning = self._deep_scan(chosen)
-        chosen = self._scanning = self._automatic_roles(chosen)
+        chosen = self._scanning = self._selected_roles(self._automatic_roles(chosen))
         self.fleet = self.fleet_class(chosen, self._wifi_sink, self.cfg.get("wifi_pause", 0.0))
         if hasattr(self.fleet, "performance"):
             self.fleet.performance = self.performance
@@ -583,15 +586,16 @@ class Wardrive:
         self.deep = None
         if self.deep_class is None or not deepscan.wanted(self.cfg):
             return chosen
+        ordinary, selected = selected_scan.split(chosen)
         try:
             deep = self.deep = self.deep_class(self.cfg)
             if not deep.open():
-                return deep.scanners(chosen)
-            deep.plan_roles(chosen, self._node_bands())
+                return deep.scanners(ordinary) + selected
+            deep.plan_roles(ordinary, self._node_bands())
             deep.start(self._wifi_sink, self._deep_frames, self._deep_flood, self._deep_clash)
-            managed = deep.managed(chosen)
+            managed = deep.managed(ordinary)
             deep.tune(managed)
-            return deep.scanners(managed)
+            return deep.scanners(managed) + selected
         except Exception:
             faults.note("Starting Deep scan")
             if self.deep is not None:
@@ -975,8 +979,9 @@ class Wardrive:
                     chosen = self._recovered_adapters(chosen)
                 if self.deep is not None:
                     held = list(self.guard.parked) if self.guard is not None else []
-                    chosen = self.deep.follow(chosen, self.adapters, self._node_bands(), held=held)
-                chosen = self._automatic_roles(chosen)
+                    ordinary, selected = selected_scan.split(chosen)
+                    chosen = self.deep.follow(ordinary, self.adapters, self._node_bands(), held=held) + selected
+                chosen = self._selected_roles(self._automatic_roles(chosen))
                 self._scanning = chosen
                 self.fleet.refresh(self._unparked(chosen))
             except OSError:
@@ -993,6 +998,16 @@ class Wardrive:
         if self._scan_recovery is not None and self._scan_recovery.status in ("pending", "recovery-unavailable"):
             report = dict(report, state="restore-pending")
         return report
+
+    def _selected_scan_status(self):
+        plans = self._selected_scans or self._closed_selected_scans
+        return plans.status if plans is not None else []
+
+    def _selected_roles(self, adapters):
+        if self._selected_scans is None and any("scan_selection" in a for a in adapters):
+            self._selected_scans = selected_scan.Selections(held=lambda iface:
+                self._usb_connection_status().get(iface) in ("held", "already-blocked"))
+        return self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
 
     def _automatic_roles(self, adapters):
         """One optional high-band USB scan role; never enables monitor mode."""
@@ -1084,6 +1099,10 @@ class Wardrive:
             self._scan_roles = None
         if self._scan_recovery is not None:
             _stop_source("Restoring previous Wi-Fi scan ownership", self._scan_recovery.close)
+        if self._selected_scans is not None:
+            _stop_source("Restoring selected Wi-Fi bands", self._selected_scans.close)
+            self._closed_selected_scans = self._selected_scans
+            self._selected_scans = None
         self._close_usb_connections()
         for thread in self._threads:
             if thread.ident is not None:

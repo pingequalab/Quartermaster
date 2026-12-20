@@ -809,7 +809,7 @@ class Session:
             return getattr(self, "do_" + cmd)(**args)
 
     def do_hello(self):
-        return {"version": VERSION, "caps": sorted(COMMANDS), "features": ["scan_freqs", "exclusive_scan_v1"],
+        return {"version": VERSION, "caps": sorted(COMMANDS), "features": ["scan_freqs", "exclusive_scan_v1", "selected_scan_v1"],
                 "regdom": self.system.regdom()}
 
     def do_adapters(self):
