@@ -39,6 +39,7 @@ def drives(tmp_path, monkeypatch):
         cfg = dict(ble=False, adsb=False, log_rows="track", log_without_fix=mode, **options)
         drive = engine.Wardrive(cfg, gps, root=tmp_path / str(len(opened)), adapters=[ADAPTER],
                                fleet=QuietFleet, clock=lambda: now[0])
+        drive.node_clock = lambda: now[0] - NOW
         opened.append(drive)
         drive.start()
         return drive, now, fix
@@ -102,6 +103,144 @@ def test_fix_arrival_and_loss_never_move_unlocated_sightings_into_wigle(drives, 
     assert found[1]["StrongestLatitude"] == "" and found[1]["LogRows"] == "0"
     assert unlocated.local_logs(drive.logs) == []
     assert uploads.log_paths(drive.logs) == [drive.log_path]
+
+
+def delayed_ble(index, lag):
+    return {"address": "02:00:00:01:%02X:%02X" % divmod(index, 256), "rssi": -60,
+            "name": "Local BLE %d" % index, "address_type": 0, "lag": lag}
+
+
+@pytest.mark.parametrize("mode", ["summary", "rows"])
+@pytest.mark.parametrize("log_mode", ["track", "extremes"])
+def test_delayed_nodes_before_first_fix_remain_local_after_fix_arrives(drives, mode, log_mode):
+    drive, now, fix = drives(mode)
+    drive.extremes = drive.tracker.extremes = log_mode == "extremes"
+    drive._position()  # No usable fix when the recording starts.
+    now[0] += 10
+    fix[0] = FIX
+    drive._position()
+    now[0] += 5
+    drive._wifi_sink([dict(net(), lag=10), dict(net(2), lag=0)], ADAPTER)
+    drive._node_ble([delayed_ble(1, 10), delayed_ble(2, 0)])
+    assert drive.status()["wifi"] == drive.status()["ble"] == 2
+    drive.stop()
+
+    positioned = list(csv.DictReader(drive.log_path.read_text().splitlines()[1:]))
+    assert {row["MAC"] for row in positioned} == {net(2)["bssid"].lower(), delayed_ble(2, 0)["address"].lower()}
+    assert {row["FirstSeen"] for row in positioned} == {"2026-01-01 00:00:15"}
+    summary = {row["MAC"]: row for row in read(unlocated.summary_path(drive.log_path))}
+    early = {net()["bssid"].lower(), delayed_ble(1, 10)["address"].lower()}
+    for mac in early:
+        assert summary[mac]["StrongestLatitude"] == summary[mac]["WeakestLongitude"] == ""
+        assert summary[mac]["LogRows"] == "0"
+        assert summary[mac]["FirstSeen"] == "2026-01-01 00:00:05"
+    if mode == "rows":
+        local = read(drive.local_paths[0])
+        assert {row["MAC"] for row in local} == early
+        assert {row["FirstSeen"] for row in local} == {"2026-01-01 00:00:05"}
+    else:
+        assert drive.local_rows == 0 and not drive.local_paths
+
+
+@pytest.mark.parametrize("mode", ["summary", "rows"])
+@pytest.mark.parametrize("log_mode", ["track", "extremes"])
+def test_delayed_nodes_from_gps_gap_stay_local_but_covered_sightings_keep_positions(drives, mode, log_mode):
+    drive, now, fix = drives(mode)
+    drive.extremes = drive.tracker.extremes = log_mode == "extremes"
+    fix[0] = FIX
+    drive._position()
+    now[0] += 10
+    fix[0] = {}
+    drive._position()
+    now[0] += 10
+    fix[0] = dict(FIX, latitude=11.0)
+    drive._position()
+    now[0] += 5
+    # Heard at 5 (covered), 15 (gap), 23 (recovered), 10 (gap starts), and 20 (fix returns).
+    lags = {1: 20, 2: 10, 3: 2, 4: 15, 5: 5}
+    drive._wifi_sink([dict(net(i), lag=lag) for i, lag in lags.items()], ADAPTER)
+    drive._node_ble([delayed_ble(i, lag) for i, lag in lags.items()])
+    assert drive.status()["wifi"] == drive.status()["ble"] == 5
+    drive.stop()
+
+    positioned = {row["MAC"]: row for row in csv.DictReader(drive.log_path.read_text().splitlines()[1:])}
+    expected = {mac.lower() for i in (1, 3, 5) for mac in (net(i)["bssid"], delayed_ble(i, 0)["address"])}
+    unlocated_macs = {mac.lower() for i in (2, 4) for mac in (net(i)["bssid"], delayed_ble(i, 0)["address"])}
+    assert set(positioned) == expected
+    assert positioned[net(1)["bssid"].lower()]["CurrentLatitude"] == "10.0000000"
+    assert positioned[delayed_ble(3, 0)["address"].lower()]["CurrentLatitude"] == "11.0000000"
+    summary = {row["MAC"]: row for row in read(unlocated.summary_path(drive.log_path))}
+    assert len(summary) == 10
+    assert all(summary[mac]["LogRows"] == "0" and summary[mac]["StrongestLatitude"] == ""
+               for mac in unlocated_macs)
+    if mode == "rows":
+        assert {row["MAC"] for row in read(drive.local_paths[0])} == unlocated_macs
+    else:
+        assert not drive.local_paths
+
+
+def test_default_off_still_omits_delayed_nodes_heard_before_first_fix(drives):
+    drive, now, fix = drives("off")
+    drive._position()
+    now[0] += 10
+    fix[0] = FIX
+    drive._position()
+    now[0] += 5
+    drive._wifi_sink([dict(net(), lag=20)], ADAPTER)
+    drive._node_ble([delayed_ble(1, 20)])
+    drive.stop()
+    assert drive.tracker.summary()["wifi"] == drive.tracker.summary()["ble"] == 0
+    assert not drive.log_paths and not drive.local_paths and not drive._local_fix_coverage.periods
+
+
+@pytest.mark.parametrize("mode", ["summary", "rows"])
+def test_timed_nodes_cannot_bridge_known_no_fix_boundaries(drives, mode):
+    drive, now, fix = drives(mode)
+    drive._position()
+    now[0] += 10
+    fix[0] = FIX
+    drive._position()
+    now[0] += 1
+
+    def interval(index, oldest, latest):
+        return dict(net(index), observation_oldest_monotonic=oldest, observation_latest_monotonic=latest,
+                    observation_uncertainty_ms=round((latest - oldest) * 1000))
+
+    # These are close enough to a fix for normal timed placement, but the first was heard before that fix.
+    drive._wifi_sink([interval(1, 9.4, 9.8), interval(2, 10.2, 10.4)], ADAPTER)
+    now[0] = NOW + 20
+    fix[0] = {}
+    drive._position()
+    now[0] = NOW + 30
+    fix[0] = FIX
+    drive._position()
+    now[0] += 1
+    drive._wifi_sink([interval(3, 29.4, 29.8), interval(4, 30.2, 30.4)], ADAPTER)
+    drive.stop()
+    positioned = list(csv.DictReader(drive.log_path.read_text().splitlines()[1:]))
+    assert {row["MAC"] for row in positioned} == {net(i)["bssid"].lower() for i in (2, 4)}
+    summary = {row["MAC"]: row for row in read(unlocated.summary_path(drive.log_path))}
+    assert len(summary) == 4
+    assert all(summary[net(i)["bssid"].lower()]["LogRows"] == "0" for i in (1, 3))
+    assert drive.local_rows == (2 if mode == "rows" else 0)
+
+
+def test_local_fix_coverage_bounds_history_and_forgets_clock_reversal():
+    coverage = engine._LocalFixCoverage()
+    for i in range(2000):
+        coverage.observe(i / 1000, i % 2 == 0)
+    assert len(coverage.periods) == engine.FIX_HISTORY
+    assert not coverage.contains(0.0) and coverage.contains(1.998)
+    assert not coverage.contains(1.999)
+    assert not coverage.contains(1.996, 1.998)  # Both endpoints valid, but a known gap lies between them.
+    coverage.observe(50.0, True)
+    assert coverage.periods == [(50.0, None)]
+    assert not coverage.contains(20.0) and coverage.contains(50.0)
+    coverage.observe(100.0, True)
+    assert coverage.periods == [(60.0, None)]
+    assert not coverage.contains(59.0) and coverage.contains(80.0)
+    coverage.observe(10.0, False)
+    assert coverage.periods == [] and not coverage.contains(80.0)
 
 
 def test_no_position_relog_has_independent_time_and_signal_controls(drives):

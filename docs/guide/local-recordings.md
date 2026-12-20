@@ -52,6 +52,13 @@ never assigned the later position. If GPS subsequently fails freshness, location
 or configured accuracy requirements, local recording continues while WiGLE rows
 wait. Closest/furthest and full-track WiGLE behavior is unchanged.
 
+Nodes can report a sighting after they heard it. With either local recording option,
+Quartermaster checks that the reported observation time belongs to a period with
+usable GPS. A delayed sighting from before the first fix or a known GPS gap stays
+local, even if GPS is locked when the report arrives. A sighting outside the bounded
+position history also stays local. Valid delayed sightings from covered periods keep
+their normal position handling. This does not change node scanning or the GPS connection.
+
 ## Uploads and persistence
 
 **Summary and unlocated files stay local.** Automatic discovery excludes them,

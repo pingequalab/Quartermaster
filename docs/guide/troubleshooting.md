@@ -190,9 +190,9 @@ A site's logo that stays a lettered badge is not a fault. The WiGLE and WDGWars 
 - "No Wi-Fi adapter found and Bluetooth is off": plug in an adapter, or turn **Settings > Bluetooth scan** on.
 - "Stop Recon first?": Recon and a wardrive never run together. Confirm to switch.
 
-**Nothing is logged.** The GPS has no fix yet. Nothing is counted or logged until it has. See [First start and the GPS](first-start.md).
+**Nothing is logged.** With **Record without GPS** set to **Off**, nothing is counted or logged before the first usable GPS fix. See [First start and the GPS](first-start.md). To retain local Wi-Fi and Bluetooth observations without coordinates, see [Record without a GPS fix](local-recordings.md).
 
-**The summary says "Nothing: GPS never had a fix".** The wardrive was stopped before the first fix. Start again once the GPS has one.
+**The summary says "Nothing: GPS never had a fix".** With **Record without GPS** set to **Off**, the wardrive was stopped before the first fix. Start again once the GPS has one, or enable an optional [local recording](local-recordings.md) mode for observations without coordinates.
 
 **Adapters keep dropping off, or the hub disconnects.** Not enough power. Use a powered hub of 3 to 4 A, fewer adapters, or smaller ones. See [Power and USB hubs](power.md).
 

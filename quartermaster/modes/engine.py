@@ -1,5 +1,6 @@
 """The wardrive: scanners in, deduplicated devices and WiGLE logs out."""
 
+from bisect import bisect_right
 from collections import deque
 import csv
 import errno
@@ -16,7 +17,7 @@ from quartermaster.alerts.drive_watch import DriveWatch
 from quartermaster.logbook import recovery, unlocated, wigle
 from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.positions import FixIndex
-from quartermaster.logbook.timed_position import TimedPositions, timed
+from quartermaster.logbook.timed_position import LATEST, OLDEST, TimedPositions, timed
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.lora import mesh, sx1262
@@ -59,6 +60,45 @@ LORA_ONLY = {"ble": False, "adsb": False, "power_guard": False, "deep_scan": Fal
 SUMMARY_COLUMNS = ("MAC", "Type", "Name", "Security", "Channel", "FrequencyMHz", "Band", "FirstSeen", "LastSeen",
                    "Sightings", "LogRows", "StrongestRSSI", "StrongestLatitude", "StrongestLongitude",
                    "StrongestTime", "WeakestRSSI", "WeakestLatitude", "WeakestLongitude", "WeakestTime")
+
+
+class _LocalFixCoverage:
+    """Usable GPS intervals for optional local recording, on the node's monotonic clock.
+
+    A nearest coordinate alone cannot establish that a delayed observation was positioned.
+    Keep only the same bounded time window as position history; older observations remain local.
+    The owner holds _fixes_lock while updating or looking up these intervals.
+    """
+
+    def __init__(self):
+        self.periods = []
+        self.checked = None
+
+    def observe(self, when, usable):
+        periods = self.periods
+        if self.checked is not None and when < self.checked:
+            periods.clear()
+            # A stale concurrent snapshot must not reopen an interval across a newer outage.
+            # Wait for a fresh check before accepting delayed placement again.
+            return
+        self.checked = when
+        active = bool(periods and periods[-1][1] is None)
+        if usable and not active:
+            periods.append((when, None))
+        elif not usable and active:
+            periods[-1] = (periods[-1][0], when)
+        cutoff = when - FIX_SECONDS
+        while periods and periods[0][1] is not None and periods[0][1] <= cutoff:
+            periods.pop(0)
+        if len(periods) > FIX_HISTORY:
+            del periods[:-FIX_HISTORY]
+        if periods and periods[0][0] < cutoff:
+            periods[0] = (cutoff, periods[0][1])
+
+    def contains(self, when, until=None):
+        until = when if until is None else until
+        at = bisect_right(self.periods, when, key=lambda period: period[0]) - 1
+        return at >= 0 and until >= when and (self.periods[at][1] is None or until < self.periods[at][1])
 
 
 @functools.lru_cache(maxsize=1024)
@@ -346,6 +386,7 @@ class Wardrive:
         self.rows = 0
         self._finishing = 0
         self._fixes = deque(maxlen=FIX_HISTORY)
+        self._local_fix_coverage = _LocalFixCoverage()
         self._scout_positions = TimedPositions()
         self._fixes_lock = threading.Lock()
         self._parts = queue.Queue()
@@ -447,6 +488,8 @@ class Wardrive:
         self._owns_radios = True
         self.watch = None
         self._scout_positions.clear()
+        with self._fixes_lock:
+            self._local_fix_coverage = _LocalFixCoverage()
         self.write_fault = ""
         self._stop.clear()
         self._closed_scan_roles = None
@@ -1467,6 +1510,8 @@ class Wardrive:
         self.performance.gps(usable is not None)
         fixes = self._fixes
         with self._fixes_lock:
+            if self.log_without_fix != "off":
+                self._local_fix_coverage.observe(looked, usable is not None)
             last = fixes[-1] if fixes else None
             if usable is not None and (last is None or now - last[0] >= 1 or (abs(now - last[0]) >= FIX_APART and (
                     last[1]["latitude"] != usable["latitude"] or last[1]["longitude"] != usable["longitude"]))):
@@ -1503,13 +1548,17 @@ class Wardrive:
             fixes = tuple(self._fixes)
         return FixIndex(fixes)
 
-    def _placed(self, record, now, fix, history=None):
+    def _placed(self, record, now, fix, history=None, arrived=None):
         """When and where a node heard what it reports "lag" seconds late: the fix nearest that moment, its accuracy
         widened by the way driven between the two, and by the radio range of a wireless node."""
         if record.get("position_unknown"):
             return now, None
         if timed(record):
             when, placed = self._scout_positions.place(record, self.node_clock())
+            if placed is not None and self.log_without_fix != "off":
+                with self._fixes_lock:
+                    if not self._local_fix_coverage.contains(record[OLDEST], record[LATEST]):
+                        placed = None
             return (when if when is not None else now), placed if fix is not None else None
         lag = record.get("lag")
         if lag is None:
@@ -1517,6 +1566,11 @@ class Wardrive:
         when = now - lag
         if fix is None:
             return when, None
+        if self.log_without_fix != "off":
+            heard = (self.node_clock() if arrived is None else arrived) - lag
+            with self._fixes_lock:
+                if not self._local_fix_coverage.contains(heard):
+                    return when, None
         nearest = (history if history is not None else self._placement_index()).nearest(when)
         if nearest is None:
             return when, None
@@ -1547,7 +1601,7 @@ class Wardrive:
             try:
                 if history is None and fix is not None and net.get("lag") is not None:
                     history = self._placement_index()
-                when, place = self._placed(net, now, fix, history)
+                when, place = self._placed(net, now, fix, history, arrived)
                 if not self._before_fix(net, arrived):
                     outcome, new = self._wifi_seen(net, when, place, min_rssi)
                     counts[outcome] = counts.get(outcome, 0) + 1
@@ -1655,7 +1709,7 @@ class Wardrive:
             try:
                 if history is None and fix is not None and item.get("lag") is not None:
                     history = self._placement_index()
-                when, place = self._placed(item, now, fix, history)
+                when, place = self._placed(item, now, fix, history, arrived)
                 early = self._before_fix(item, arrived)
                 self._ble_seen(item, last_rssi, when, place, include_random, min_rssi, early, admitted=True)
             except Exception:
