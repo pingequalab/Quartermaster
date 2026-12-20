@@ -194,7 +194,7 @@ A site's logo that stays a lettered badge is not a fault. The WiGLE and WDGWars 
 
 **The summary says "Nothing: GPS never had a fix".** With **Record without GPS** set to **Off**, the wardrive was stopped before the first fix. Start again once the GPS has one, or enable an optional [local recording](local-recordings.md) mode for observations without coordinates.
 
-**Adapters keep dropping off, or the hub disconnects.** Not enough power. Use a powered hub of 3 to 4 A, fewer adapters, or smaller ones. See [Power and USB hubs](power.md).
+**Adapters keep dropping off, or the hub disconnects.** Power, cables, hubs, adapter firmware and drivers can all cause disconnects. Check the current boot's kernel messages and the Hardware screen before choosing a remedy; a disconnect alone does not identify the cause. Explicit under-voltage or over-current alarms support checking the power supply and using a suitable powered hub or fewer adapters. See [Wi-Fi availability](wifi-adapters.md#wi-fi-availability) and [Power and USB hubs](power.md).
 
 **Messages ask you to restart once.** The install added permissions that only apply after a restart. Restart the Cardputer once.
 

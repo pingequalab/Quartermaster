@@ -373,7 +373,7 @@ an OS that refuses the request keeps scanning normally. See
 
 Press **OK** on the wardrive screen. The question "Stop the wardrive?" shows one choice at a time, and a line under the question says what stopping does. Move the joystick left or right to go through the choices, and press **OK** on the one you want.
 
-- **Stop + save** is chosen first, so **OK** again stops the wardrive and saves it. The log is sent to your upload sites. If the GPS never had a fix, this choice is called **Stop**, because nothing was logged.
+- **Stop + save** is chosen first, so **OK** again stops the wardrive and saves it. Eligible logs with GPS positions are sent to your upload sites according to your upload settings. With **Record without GPS** set to **Off**, if the GPS never had a usable fix, this choice is called **Stop**, because nothing was logged. **Summary only** and **Summary + local rows** still offer **Stop + save** for local observations without coordinates; these local records are never uploaded.
 - **Stop, don't save**, in red, is one step to the right. Quartermaster asks once more, "Throw away this wardrive?", with **Cancel** chosen. Move right to **Throw away** and press **OK**. Nothing of that wardrive is kept or uploaded. If a part of a long wardrive was already uploaded, it stays on the upload site, and the question says so.
 - **Cancel** is one step to the left of **Stop + save**. **K2** cancels too, and the wardrive goes on.
 
@@ -604,7 +604,7 @@ Your login has a link called `quartermaster` in its home folder, so `~/quarterma
 - "No GPS found": plug the GPS into the Pi. On a Zero, use the port marked **USB**. The port marked **PWR IN** is only for power. To plug in a GPS and a Wi-Fi adapter together, use an OTG hub. Check that **Settings > GPS source** is on **Auto**.
 - "Waiting for it to send a position": the GPS is plugged in but has sent no position yet. Wait a minute. If it never sends one, it may not send standard NMEA data.
 - "No fix yet. It needs a view of the sky.": take it outside, with a clear view of the sky, and wait.
-- A wardrive logs nothing without a fix. It says **Waiting for GPS fix** until the first one, and pauses when the fix is lost. When it says "GPS fix is too weak", **Settings > GPS accuracy needed** sets how exact the fix must be.
+- With **Record without GPS** set to **Off** (the default), a wardrive logs nothing without a usable fix. It says **Waiting for GPS fix** until the first one, and logging pauses when the fix is lost. The optional **Summary only** and **Summary + local rows** modes retain local observations without coordinates; WiGLE-format rows still require a usable GPS fix. When it says "GPS fix is too weak", **Settings > GPS accuracy needed** sets how exact the fix must be.
 
 **Wi-Fi misses networks, channels or 6 GHz.** Set the Pi's own Wi-Fi country. Until you do, Wi-Fi keeps to the channels that are allowed everywhere, and each login reminds you. Log in and run `sudo raspi-config nonint do_wifi_country US`, with your own two-letter country code in place of `US`. **Settings > Country** in Quartermaster is a different setting: it does not change the Pi's Wi-Fi country.
 
