@@ -15,6 +15,25 @@ or wardriving. A spinner alone does not identify the cause. The traceback is the
 useful distinction from a missing framebuffer, a permissions problem or another
 startup failure.
 
+## The affected Kali image
+
+The report refers to the community-maintained
+[Kali Cyberdeck CardputerZero v0.11.0 release](https://github.com/on-my-machine-works/kali-on-cardputerzero/releases/tag/v0.11.0).
+Its release notes identify Kali Rolling arm64 for the CardputerZero v5 / CM0,
+Linux `6.18.39+rpt-rpi-v8`, and the built-in 320 by 170 display. Python 3.14.10 is
+the version reported in issue #40. The image's
+[tagged build script](https://github.com/on-my-machine-works/kali-on-cardputerzero/blob/v0.11.0/build.sh)
+installs `python3` without pinning that interpreter version, so a later package
+update or image rebuild can have a different Python version.
+
+On this image, `/dev/fb0` belongs to HDMI. The internal LCD is exposed through
+`/dev/fb_lcd`, a stable link to its framebuffer. The image includes an
+[open-call redirect helper](https://github.com/on-my-machine-works/kali-on-cardputerzero/blob/v0.11.0/src/libcz_fb_lcd.c)
+for older applications that assume `/dev/fb0`; it does not replace the framebuffer
+ioctl ABI. Quartermaster's explicit `APPLAUNCH_LINUX_FBDEV_DEVICE` setting selects
+the LCD directly. The diagnostic command below uses that setting and does not
+need an extra preload library or a change to the image's launcher configuration.
+
 ## What the correction changes
 
 Linux returns a complete `fb_fix_screeninfo` record for the fixed-information
