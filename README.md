@@ -243,7 +243,7 @@ To remove the DIY version: `sudo apt remove quartermaster-pi`. Your logs and set
 
 The experimental port was tested on the **RK3326 aarch64 EE-clone build** `ROCKNIX-RK3326.aarch64-20261201-b.img.gz` from ROCKNIX release **20261202**, with **Linux 7.1.2** and **Python 3.14**. Start with a ROCKNIX microSD card that already boots on your R36MAX. Our test unit needed board-specific boot and display configuration. [ROCKNIX 20261202 release](https://releases.rocknix.org/?release_id=465731174) · [ROCKNIX R36MAX setup](https://rocknix.org/devices/unbranded/EE-clones/#installation)
 
-1. Download `quartermaster-r36max.zip` under **Assets** on the [R36MAX 1.5.2 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/r36max-v1.5.2). The release includes `SHA256SUMS` for verifying the ZIP.
+1. Download `quartermaster-r36max.zip` under **Assets** on the [R36MAX 1.5.12 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/r36max-v1.5.12). The release includes `SHA256SUMS` for verifying the ZIP. This port remains an experimental prerelease.
 2. Extract `quartermaster-r36max.zip`. Copy `Quartermaster.sh` and the `quartermaster-r36max` folder side by side into the ROCKNIX Ports directory, usually `/storage/roms/ports/`.
 3. Open **Ports → Quartermaster**. If it is missing, refresh the game lists in EmulationStation.
 
