@@ -6,6 +6,8 @@ intersect them with the host country plan. The table is from radio_core.cpp at
 The accepted profile identifies the installed candidate, not remote attestation.
 """
 
+from dataclasses import dataclass
+
 from quartermaster.nodes.scout_companion import CompanionProfile, SOURCE_COMMIT, TRANSPORT
 from quartermaster.radio import planner
 
@@ -27,6 +29,40 @@ _RULES.update(dict.fromkeys(("AT", "BE", "BG", "CH", "CY", "CZ", "DE", "DK", "EE
                              "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK"), (13, _EU)))
 
 
+@dataclass(frozen=True)
+class _IdentityReceipt:
+    link: object
+    port: object
+    factory: str
+    legacy: str
+
+    def matches(self, identity):
+        return isinstance(identity, dict) and (identity.get("factory"), identity.get("legacy")) == (
+            self.factory, self.legacy)
+
+
+def bind_identity(link):
+    """Keep the completed connector handshake proof on this connection only."""
+    identity = link.identity
+    link.companion_identity = _IdentityReceipt(link, link.port, identity["factory"], identity["legacy"])
+
+
+def _identity_receipt(link):
+    receipt = getattr(link, "companion_identity", None)
+    if type(receipt) is _IdentityReceipt and receipt.link is link and receipt.port is link.port and \
+            receipt.factory == link.node_id:
+        return receipt
+    return None
+
+
+def accepts_identity(link, identity):
+    """A new explicit identity must agree with the verified direct connection."""
+    if link.AIR or link.transport != TRANSPORT:
+        return True
+    receipt = _identity_receipt(link)
+    return receipt is not None and receipt.matches(identity)
+
+
 def channels(country):
     """Host country channels the exact approved firmware can accept, never more."""
     top, mask = _RULES.get(country, _RULES["01"])
@@ -40,13 +76,16 @@ def scope(link, country):
 
     AIR children inherit their hub's transport label, but retain their own
     firmware's channel rules. A firmware version string alone is insufficient.
+    A recording boundary can discard I but accept its following H. That must
+    not erase the connector's proof, or admit observations across the boundary.
     """
     if link is None or link.AIR or link.transport != TRANSPORT:
         return None
     profile = getattr(link, "companion_profile", None)
-    identity = link.identity or {}
+    receipt = _identity_receipt(link)
     if type(profile) is not CompanionProfile or SOURCE_COMMIT != _SOURCE or not profile.valid() or \
             profile.source_commit != _SOURCE or profile.expected_factory_id != link.node_id or \
-            identity.get("factory") != link.node_id or not profile.matches(link.hello):
+            receipt is None or not profile.matches(link.hello) or \
+            (link.identity is not None and not receipt.matches(link.identity)):
         return frozenset()
     return channels(country)

@@ -648,6 +648,9 @@ class NodeLink:
             self._identity_next = identity_record(fields)
             if self._identity_next is None:
                 self.bad += 1
+            elif not companion_channels.accepts_identity(self, self._identity_next):
+                self._identity_next = None
+                self._close(IDENTITY_REVIEW)
             return
         if kind == "H":
             hello = hello_record(fields)
@@ -1034,6 +1037,7 @@ class NodeManager:
                 link.companion_profile = replace(connector.profile, expected_factory_id=link.node_id)
                 if not link.companion_profile.matches(link.hello):
                     raise ValueError("Scout experimental identity is incomplete")
+                companion_channels.bind_identity(link)
             link.ready, link.additive, link.transport = True, True, transport
             link._scout_recovery_token = recovery_token
             with self.lock:
