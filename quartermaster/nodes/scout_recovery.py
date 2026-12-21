@@ -28,6 +28,10 @@ class RecoveryToken:
 def connector_factory(connector, node_id):
     """Capture accepted construction inputs, never the old UI cancellation event."""
     from quartermaster.nodes.scout_managed import ScoutConnector
+    from quartermaster.nodes.scout_companion import CompanionConnector
+
+    if type(connector) is CompanionConnector:
+        return connector.recovery_factory(node_id)
 
     values = {key: getattr(connector, key) for key in (
         "cardputer", "enabled", "environment", "leases", "monotonic", "kernel", "client_factory",

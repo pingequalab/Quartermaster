@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = Path("quartermaster-r36max")
 CARDPUTER_ONLY = frozenset(("nodes/scout_status.py", "nodes/scout_usb.py", "nodes/scout_gpio.py",
                             "nodes/scout_poll.py", "nodes/scout_port.py", "nodes/scout_managed.py", "nodes/scout_profile.py",
+                            "nodes/scout_companion.py", "nodes/scout_companion_profile.py", "nodes/scout_companion_transport.py",
                             "ui/scout_usb.py", "ui/scout_gpio.py", "ui/scout_link.py"))
 
 
@@ -18,7 +19,8 @@ def files(folder):
     for path in sorted(folder.rglob("*")):
         relative = path.relative_to(folder)
         # Scout Cap firmware and USB checks are specific to the CardputerZero.
-        if relative.parts[:3] == ("assets", "node", "scout") or relative.as_posix() in CARDPUTER_ONLY:
+        if relative.parts[:3] == ("assets", "node", "scout") or \
+                relative.parts[:2] == ("vendor", "pingequa_sync2w") or relative.as_posix() in CARDPUTER_ONLY:
             continue
         if (path.is_file() and path.suffix != ".pyc" and "__pycache__" not in relative.parts
                 and not any(part.startswith(".") for part in relative.parts)):

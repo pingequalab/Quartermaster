@@ -43,6 +43,7 @@ A few words used everywhere in this guide:
 - [Detection sources and confidence](detection-review.md): reviewed signatures, attribution and the limits of vendor evidence.
 - [Nodes](nodes.md): extra ESP32-C5, C3, C6 and S3 scanners, plugged in or wireless.
 - [PINGEQUA Scout Cap](../Scout-Cap.md): board and firmware links, factory connection checks, experimental USB nodes, GPIO trial setup and acceptance limits.
+- [Pingequa Companion host candidate](../Scout-Companion.md): the separate opt-in GPIO transport, native hub controls, firmware-family boundaries and remaining observation-timing and hardware checks. Existing Scout installations remain on their working profile.
 - [Scout GPIO identification trial](../Scout-GPIO-Trial.md): optional one-boot setup and rollback for the exact tested CardputerZero profile.
 - [Biscuit node](biscuit.md): scan 6 GHz for a Biscuit, Biscuit Pro or Biscuit Ultra.
 - [JCMK node](jcmk.md): scan 6 GHz for an ESP32 Dual Band Wardriver in Core mode.

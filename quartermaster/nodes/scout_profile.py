@@ -22,6 +22,10 @@ COORD_CAPABILITIES = frozenset(("wifi24", "wifi5", "ble", "espnow", "gpio-flow2"
 
 def _read(root, owner):
     root = Path(root).absolute()
+    # The transports share physical pins but not framing or ownership. Even a
+    # malformed competing opt-in must prevent an ambiguous startup choice.
+    if os.path.lexists(root / "etc/quartermaster/scout-companion.json"):
+        return None
     path = root / MARKER
     for parent in (root, root / "etc", path.parent):
         info = parent.lstat()

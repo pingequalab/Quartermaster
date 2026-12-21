@@ -35,6 +35,9 @@ def main(argv=None, *, scout_profile=None):
     if cardputer and scout_profile is None:
         from quartermaster.nodes.scout_profile import approved
         scout_profile = approved(cardputer=True)
+        if scout_profile is None:
+            from quartermaster.nodes.scout_companion_profile import approved as companion_approved
+            scout_profile = companion_approved(cardputer=True)
     board = topboard.TopBoard(cfg.get("top_board", "standard"), module=cfg.get("top_module", "none"), cardputer=cardputer)
     usb_gps_serial = os.environ.get("QUARTERMASTER_USB_GPS_SERIAL", "")
 

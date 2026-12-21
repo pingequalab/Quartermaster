@@ -28,6 +28,13 @@ def test_absent_marker_does_not_enable_scout(tmp_path):
     assert read(tmp_path) is None
 
 
+@pytest.mark.parametrize("contents", [b"{}", b"not-json"])
+def test_companion_approval_blocks_flow2_even_if_malformed(installed, contents):
+    root, path = installed
+    (path.parent / "scout-companion.json").write_bytes(contents)
+    assert read(root) is None
+
+
 def test_exact_opt_in_enables_only_reviewed_profile(installed):
     root, _ = installed
     value = read(root)

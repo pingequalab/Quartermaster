@@ -146,6 +146,12 @@ def prepared(app):
     """Passive, cached host setup check; it never proves that a cap is seated."""
     if not supported(app):
         return False
+    from quartermaster.nodes.scout_companion import CompanionProfile
+    profile = getattr(app, "_scout_profile", None)
+    if type(profile) is CompanionProfile:
+        # Approval is not presence. The explicit connection rechecks the live
+        # GPIO ownership before opening; drawing the menu never touches GPIO.
+        return profile.valid()
     now = time.monotonic()
     cached = getattr(app, "_scout_gpio_presence", None)
     if cached is None or now - cached[0] >= 2.0 or now < cached[0]:
@@ -178,7 +184,7 @@ def recovery_required(app, node=None):
     """Read the existing quarantine mark without changing or probing the link."""
     from quartermaster.nodes.scout_managed import RECOVERY_MARK
     from quartermaster.system import hardware
-    if not supported(app) or hardware.port_mark(scout_gpio.PORT) != RECOVERY_MARK:
+    if not supported(app) or hardware.port_mark(managed_port(app)) != RECOVERY_MARK:
         return False
     if node is None:
         return True
@@ -190,6 +196,11 @@ def recovery_required(app, node=None):
     profile = getattr(app, "_scout_profile", None)
     expected = getattr(profile, "expected_factory_id", None) if getattr(profile, "accepted", False) is True else None
     return node.get("id") == expected if expected is not None else transport
+
+
+def managed_port(app):
+    from quartermaster.nodes.scout_companion import CompanionProfile, PORT
+    return PORT if type(getattr(app, "_scout_profile", None)) is CompanionProfile else scout_gpio.PORT
 
 
 def last_check_word(app):
@@ -310,7 +321,7 @@ def blocked(app, own_worker=None, *, recovery=False):
         return ui_message("Finishing the previous Scout check")
     from quartermaster.nodes.scout_managed import RECOVERY_MARK
     from quartermaster.system import hardware
-    if hardware.port_mark(scout_gpio.PORT) == RECOVERY_MARK and not recovery:
+    if hardware.port_mark(managed_port(app)) == RECOVERY_MARK and not recovery:
         return ui_message("Scout link needs recovery before reconnecting.")
     return app.flash_blocked() or (ui_message("Wait for flashing to finish") if app.flashing() else "")
 

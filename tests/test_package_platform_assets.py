@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NODE_ASSETS = ROOT / "quartermaster/assets/node"
 SCOUT_MODULES = ("nodes/scout_status.py", "nodes/scout_usb.py", "nodes/scout_gpio.py",
                  "nodes/scout_poll.py", "nodes/scout_port.py", "nodes/scout_managed.py", "nodes/scout_profile.py",
+                 "nodes/scout_companion.py", "nodes/scout_companion_profile.py", "nodes/scout_companion_transport.py",
                  "ui/scout_usb.py", "ui/scout_gpio.py", "ui/scout_link.py")
 
 
@@ -48,7 +49,9 @@ def test_platform_copy_filters_only_the_scout_modules_and_assets(tmp_path, monke
     ordinary = ("nodes/esp32.py", "nodes/flasher.py", "ui/screens/nodes.py", "system/gps.py",
                 "other/scout_usb.py", "other/scout_status.py")
     images = tuple("assets/node/standard-%s.bin" % chip for chip in ("c3", "c5", "c6", "s3"))
-    scout_assets = ("assets/node/scout/scout.bin", "assets/node/scout/manifest.json")
+    scout_assets = ("assets/node/scout/scout.bin", "assets/node/scout/manifest.json",
+                    "vendor/pingequa_sync2w/scout_sync2w.py", "vendor/pingequa_sync2w/LICENSE",
+                    "vendor/pingequa_sync2w/ORIGIN.md")
     fixture = {name: ("test " + name).encode() for name in SCOUT_MODULES + ordinary + images + scout_assets}
     for name, data in fixture.items():
         path = source / name
@@ -78,10 +81,17 @@ def test_debian_package_keeps_standard_node_images_and_limits_scout_to_cardputer
                    for member in contents if member.isfile()}
         files = {name[len(prefix):]: data for name, data in shipped.items() if name.startswith(prefix)}
     setup = app + "/tools/"
-    for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_gpio_trial/manifest.json",
+    for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py", "scout_gpio_trial/manifest.json",
                  "scout_gpio_trial/scout-header-reserve.dtbo"):
         assert (setup + name in shipped) is (target == "cardputer")
     assert not any(name.startswith("boot/") or name == "etc/quartermaster/scout-gpio.json" for name in shipped)
+    assert "etc/quartermaster/scout-companion.json" not in shipped
+    assert ("usr/share/doc/quartermaster/Scout-Companion.md" in shipped) is (target == "cardputer")
+    vendor = {name: value for name, value in files.items() if name.startswith("vendor/pingequa_sync2w/")
+              and not name.endswith(".pyc")}
+    assert bool(vendor) is (target == "cardputer")
+    if vendor:
+        assert "vendor/pingequa_sync2w/LICENSE" in vendor
     assert_node_assets({name[len("assets/node/"):]: data for name, data in files.items()
                         if name.startswith("assets/node/")}, cardputer=target == "cardputer")
     assert_scout_modules(files, cardputer=target == "cardputer")
@@ -96,3 +106,4 @@ def test_r36max_zip_keeps_standard_node_images_and_omits_cardputer_scout(tmp_pat
     assert_node_assets({name[len("assets/node/"):]: data for name, data in files.items()
                         if name.startswith("assets/node/")}, cardputer=False)
     assert_scout_modules(files, cardputer=False)
+    assert not any(name.startswith("vendor/pingequa_sync2w/") for name in files)

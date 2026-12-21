@@ -189,8 +189,14 @@ but writes no WiGLE log. `system.ownership` makes sure only one of the two modes
 
 ## Code map
 
-Every module lives in one of eleven packages, and the packages form layers. A package may use any package in a lower
+Every module lives in one of twelve packages, and the packages form layers. A package may use any package in a lower
 layer, never one beside it or above it.
+
+The bottom `vendor` layer contains pinned, separately licensed upstream code.
+It cannot import Quartermaster modules. The optional CardputerZero Companion
+worker uses the Pingequa SYNC-2W engine from this layer; the surrounding `nodes`
+adapter owns approval, process lifetime, record boundaries and diagnostics.
+The engine and its MIT notices are excluded from other platform packages.
 
 ```mermaid
 flowchart TD

@@ -358,7 +358,7 @@ class NodeLink:
 
     def _run(self):
         try:
-            if self.transport == "scout-gpio-poll-v2":
+            if self.transport in ("scout-gpio-poll-v2", "scout-gpio-sync2w-v1"):
                 self._idle_wake = threading.Event()
                 self._run_scout(self._idle_wake)
             else:
@@ -449,7 +449,14 @@ class NodeLink:
                         source._flush()
                     except Exception:
                         faults.note("Scout accepted records")
-            error = SCOUT_INTERRUPTED if self.transport == "scout-gpio-poll-v2" else UNPLUGGED
+            if self.transport == "scout-gpio-sync2w-v1":
+                faults.note("Scout Companion transport")
+                for source in (self, *self.riders):
+                    try:
+                        source._flush()
+                    except Exception:
+                        faults.note("Scout accepted records")
+            error = SCOUT_INTERRUPTED if self.transport in ("scout-gpio-poll-v2", "scout-gpio-sync2w-v1") else UNPLUGGED
             self._close((self._ending or "") if cancelled else error)
             return False
         now = self.clock()
@@ -459,6 +466,14 @@ class NodeLink:
             # A whole read may span Stop + save and a subsequent recording.
             # Never deliver that old operation to the new recording's sink.
             return True
+        if self.transport == "scout-gpio-sync2w-v1" and data and \
+                getattr(self.listener, "owner", None) is not None:
+            started = metadata.get("transport_record_started_at") if isinstance(metadata, dict) else None
+            activity = getattr(self.listener, "_recording_started", None)
+            if type(started) in (int, float) and type(activity) in (int, float) and started < activity:
+                # This receive timestamp fences old records and acknowledgements
+                # from a prior drive. It is not the RF observation timestamp.
+                return True
         if data:
             self._input_generation = generation
             try:
@@ -873,16 +888,20 @@ class NodeManager:
             raise ValueError(SCOUT_PLATFORM)
         from quartermaster.nodes.scout_managed import ScoutConnector, TRANSPORT
         from quartermaster.nodes.scout_gpio import PORT
+        from quartermaster.nodes.scout_companion import CompanionConnector, PORT as COMPANION_PORT, TRANSPORT as COMPANION_TRANSPORT
+
+        companion = type(connector) is CompanionConnector
+        transport, path = (COMPANION_TRANSPORT, COMPANION_PORT) if companion else (TRANSPORT, PORT)
 
         with self.lock:
-            if not self.allow_scout or not isinstance(connector, ScoutConnector) or not connector.available():
+            if not self.allow_scout or not (isinstance(connector, ScoutConnector) or companion) or not connector.available():
                 raise ValueError("Scout experimental transport is not enabled and accepted")
             recovering = recovery_token is not None
             if recovering and not self._scout_recovery.valid(recovery_token):
                 raise ValueError("Scout connection was cancelled")
             if not recovering and self._scout_recovery.active():
                 raise ValueError("Scout automatic recovery is still finishing")
-            if self._scout_connecting or any(link.transport == TRANSPORT for link in self.links.values()):
+            if self._scout_connecting or any(link.transport in (TRANSPORT, COMPANION_TRANSPORT) for link in self.links.values()):
                 raise ValueError("Scout experimental connection is already open")
             if connector.recovery and self.owner is not None and not recovering:
                 raise ValueError("Stop and save the current activity before recovering Scout")
@@ -894,12 +913,12 @@ class NodeManager:
         link = None
         try:
             port = connector.open()
-            link = NodeLink(PORT, port, None, self.clock)
+            link = NodeLink(path, port, None, self.clock)
             link.hello = hello_record(port.verified_hello)
             link.identity = identity_record(port.verified_identity)
             if link.hello is None or link.identity is None or link.identity["factory"] != link.node_id:
                 raise ValueError("Scout experimental identity is incomplete")
-            link.ready, link.additive, link.transport = True, True, TRANSPORT
+            link.ready, link.additive, link.transport = True, True, transport
             link._scout_recovery_token = recovery_token
             with self.lock:
                 if generation != self._scout_generation or not self.allow_scout or self._stop.is_set():
@@ -1292,6 +1311,10 @@ class NodeManager:
         """The node answered as a hub. #HUB stops what it ran, so it is started again for a running scan."""
         if not self.hub_ok:
             self.hub_ok, self.hub_run, self.hub_error = True, False, ""
+            if self.hub_link is not None and self.hub_link.transport == "scout-gpio-sync2w-v1":
+                # Companion advertises coordination only after HUB succeeds.
+                # Discover that live capability before assigning wireless work.
+                self.hub_link.send("HELLO")
             self._replan()
         if self.owner is not None:
             self._run_hub(True)
@@ -1568,6 +1591,12 @@ class NodeManager:
         Returns the entries to save. Call with the lock."""
         if not ok:
             self.pair_error = ADMIT_ERRORS.get(detail, ADMIT_ERRORS["radio"])
+            if self.hub_link is not None and self.hub_link.transport == "scout-gpio-sync2w-v1":
+                self.pair_error = {
+                    "full": "Companion hub peer capacity reached",
+                    "storage": "Companion could not save the paired node",
+                    "busy": "Companion hub is busy; wait for cleanup",
+                }.get(detail, self.pair_error)
             if self.admitting:
                 del self.admitting[min(self.admitting, key=lambda node_id: self.admitting[node_id][1])]
             return None
@@ -1632,7 +1661,7 @@ class NodeManager:
                     self.tries[real] = (0, self.clock())
                 self._prune_identity_errors()
                 self._replan()
-                if link.transport == "scout-gpio-poll-v2" and link.error == SCOUT_INTERRUPTED:
+                if link.transport in ("scout-gpio-poll-v2", "scout-gpio-sync2w-v1") and link.error == SCOUT_INTERRUPTED:
                     status = self.last[node_id].get("transport_status") or {}
                     self._scout_recovery.failed_link(link, status.get("failure_reason"))
             if link.real not in self.away:
@@ -1644,7 +1673,7 @@ class NodeManager:
     def _last_of(link):
         last = {"hello": link.hello, "status": link.status, "error": link.error, "heard": link.heard,
                 "lost": link.lost, "bad": link.bad, "late": link.late, "rssi": getattr(link, "rssi", None)}
-        if link.transport == "scout-gpio-poll-v2":
+        if link.transport in ("scout-gpio-poll-v2", "scout-gpio-sync2w-v1"):
             snapshot = getattr(link.port, "status_snapshot", None)
             last.update(transport=link.transport, transport_status=snapshot() if snapshot is not None else None)
         return last
@@ -1923,7 +1952,7 @@ class NodeManager:
             link = self.links.get(node_id)
             if self.allow_scout and link is not None and link.hello and link.hello.get("board") == "scout-c5":
                 entry[0]["board"] = "scout-c5"
-            if link is not None and link.transport == "scout-gpio-poll-v2":
+            if link is not None and link.transport in ("scout-gpio-poll-v2", "scout-gpio-sync2w-v1"):
                 entry[0]["wifi_band"] = link.scout_scan_band
             self.configured.append(entry[0])
             entries = self._changed()

@@ -10,6 +10,7 @@ import math
 
 from quartermaster.system.language import message as ui_message
 from quartermaster.nodes.scout_managed import FirmwareProfile, ScoutConnector
+from quartermaster.nodes.scout_companion import CompanionProfile, CompanionConnector
 from quartermaster.ui import scout_gpio
 from quartermaster.ui.gfx import AMBER, GOLD, MUTED, TEXT, W, font
 from quartermaster.ui.screens.base import TOP, Screen, empty_state
@@ -32,7 +33,11 @@ _FAILURES = {
 
 def available(app):
     profile = getattr(app, "_scout_profile", None)
-    return scout_gpio.supported(app) and isinstance(profile, FirmwareProfile) and \
+    if not scout_gpio.supported(app):
+        return False
+    if type(profile) is CompanionProfile:
+        return CompanionConnector(cardputer=True, enabled=True, profile=profile).available()
+    return isinstance(profile, FirmwareProfile) and \
         ScoutConnector(cardputer=True, enabled=True, profile=profile).available()
 
 
@@ -82,7 +87,8 @@ class ScoutLink(Screen):
             return
         self.error = ""
         self.recovering = recovery
-        connector = ScoutConnector(cardputer=True, enabled=True, profile=app._scout_profile,
+        connector_type = CompanionConnector if type(app._scout_profile) is CompanionProfile else ScoutConnector
+        connector = connector_type(cardputer=True, enabled=True, profile=app._scout_profile,
                                    cancelled=self.cancel.is_set, scan_band=app.cfg.get("scout_scan_band", "5"),
                                    rails=getattr(app.gps, "rails", None), recovery=recovery)
         self.connector = connector
@@ -174,7 +180,9 @@ class ScoutLink(Screen):
             detail = _cancelled_text(app)
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:3]):
             c.text((10, TOP + 73 + index * 13), line, font("ui", 10), AMBER if interrupted or self.error else MUTED)
-        footer = ui_message("Saved node settings are unchanged.") if interrupted else ui_message("Factory firmware needs a separate status check.")
+        companion = type(app._scout_profile) is CompanionProfile
+        footer = ui_message("Pingequa Companion · test profile") if companion else \
+            ui_message("Saved node settings are unchanged.") if interrupted else ui_message("Factory firmware needs a separate status check.")
         c.text((10, TOP + 117), footer, font("ui", 9), MUTED)
 
 
@@ -210,11 +218,20 @@ class ScoutLinkStatus(Screen):
                 (ui_message("Invalid · power cycle"), status.get("invalid")),
                 (ui_message("Unplaced · this connection"), status.get("unplaced")),
                 (ui_message("Rejected · this connection"), status.get("rejected")))
+        companion = node.get("transport") == "scout-gpio-sync2w-v1"
+        if companion:
+            rows = ((ui_message("Pending replies"), status.get("queued")),
+                    (ui_message("Received records"), status.get("received")),
+                    (ui_message("Data frames"), status.get("uplink_data_frames")),
+                    (ui_message("CRC retries"), status.get("uplink_crc_retries")),
+                    (ui_message("Unplaced · this connection"), status.get("unplaced")),
+                    (ui_message("Rejected · this connection"), status.get("rejected")))
         for index, (label, value) in enumerate(rows):
             y = TOP + 22 + index * 14
             c.text((10, y), label, font("ui", 10), MUTED)
             c.text_right(W - 12, y, "—" if value is None else "{:,}".format(value), font("mono", 10), TEXT)
         c.text((10, TOP + 106), automatic["detail"] if automatic else ui_message("Recovery required. No automatic retry.") if interrupted else
+               ui_message("Companion record GPS timing is unverified.") if companion else
                ui_message("Queue retries are not a lost-record count."), font("ui", 9), AMBER if interrupted else MUTED, width=W - 20)
         failure = _FAILURES.get(status.get("failure_reason")) if interrupted else None
         c.text((10, TOP + 119), ui_message("Last fault · ") + failure if failure else

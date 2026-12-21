@@ -187,9 +187,23 @@ def saved_name(node):
     return name
 
 
+def companion_firmware(node):
+    """Recognize Companion separately from the bundled Quartermaster node images."""
+    # The compatibility dialect is also used on generic C5 boards and in
+    # upstream builds without our hub extension or Scout's fixed LED policy.
+    # It does not establish that a bundled native image is a valid update.
+    board = node.get("board") or ""
+    return node.get("transport") == "scout-gpio-sync2w-v1" or (
+        "c5" in board.split("-") and "compat" in node.get("capabilities", ()))
+
+
 def old_firmware(node):
     """True when the firmware that came with Quartermaster is newer than the node's."""
     if foreign(node):
+        return False
+    if companion_firmware(node):
+        # Companion and Quartermaster Node have independent version families.
+        # A smaller Companion version is not an invitation to overwrite it.
         return False
     if node.get("error") == SCOUT_PLATFORM:
         return False
@@ -1022,6 +1036,10 @@ def flash_targets(app):
         if not node["connected"] or not node["port"] or node.get("top_port"):
             continue
         port = ports.pop(os.path.realpath(node["port"]), None)
+        if companion_firmware(node):
+            # No bundled Companion image exists. Do not describe a different
+            # firmware family as an update, or rediscover its USB port as blank.
+            continue
         if node.get("board") == "scout-c5" and getattr(app, "cardputer", False) is not True:
             continue
         targets.append({"node": node["id"], "path": node["port"],
