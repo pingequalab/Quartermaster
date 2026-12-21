@@ -142,7 +142,7 @@ def test_a_new_cardputer_release_is_called_for_cardputerzero_and_still_takes_the
     assert made == [["release", "create", "v9.9.9", "--target", head,
                      "--title", "Quartermaster 9.9.9 for CardputerZero", "--notes-file", "build/notes.md",
                      "build/cardputer/quartermaster.deb", "build/cardputer/quartermaster_9.9.9_all.deb",
-                     "build/cardputer/SHA256SUMS"]]
+                     "build/cardputer/SHA256SUMS", "build/cardputer/quartermaster-build.json"]]
     assert found["releases"]["v9.9.9"]["notes"].startswith(BANNER + "\n\n- New: Deep scan")
     assert found["latest"] == "v9.9.9"
     publish = step("release.yml", "release", "Publish the Cardputer package")
@@ -187,7 +187,8 @@ def test_a_cardputer_release_published_by_hand_gets_the_title_and_the_banner_abo
     failed, output, state = release_run(tmp_path, {"v9.9.9": by_hand(typed)})
     assert failed is None, output
     release = state["releases"]["v9.9.9"]
-    assert release["title"] == "Quartermaster 9.9.9 for CardputerZero" and release["assets"] == PACKAGES
+    assert release["title"] == "Quartermaster 9.9.9 for CardputerZero"
+    assert release["assets"] == PACKAGES + ["quartermaster-build.json"]
     assert release["notes"] == BANNER + "\n\n" + typed.lstrip("\n") + "\n"
     assert release["notes"].count("This is the CardputerZero version") == 1
     assert state["latest"] == "v9.9.9" and "v9.9.9 now has its title and banner." in output
@@ -381,3 +382,29 @@ def test_the_debian_13_checks_use_the_pillow_and_numpy_of_debian_13():
     assert set(next(entry for entry in matrix if entry["python"] == "3.13")["packages"].split()) == pins
     assert pins <= set(step("release.yml", "release", "Install test dependencies").split())
     assert pins <= set(step("release-pi.yml", "release", "Test the app and build the Pi package").split())
+    assert "pyyaml" in step("release.yml", "release", "Install test dependencies").split()
+
+
+@needs_tools
+def test_dispatch_receipt_records_checked_out_source_separately_from_workflow(tmp_path):
+    import hashlib
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "source"],
+                   cwd=tmp_path, check=True)
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    package = tmp_path / "build" / "cardputer" / "quartermaster.deb"
+    package.parent.mkdir(parents=True)
+    package.write_bytes(b"reviewed package bytes")
+    env = dict(os.environ, GITHUB_REPOSITORY="owner/repo", VERSION="9.9.9", TAG="v9.9.9",
+               WORKFLOW_COMMIT="b" * 40, GITHUB_RUN_ID="1234")
+    script = step("release.yml", "release", "Record the package source and publishing workflow")
+    result = bash(script.replace("python -", '"%s" -' % sys.executable, 1), tmp_path, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads(package.with_name("quartermaster-build.json").read_text())
+    assert record == {"schema": 1, "repository": "owner/repo", "version": "9.9.9", "tag": "v9.9.9",
+                      "source_commit": source, "workflow_commit": "b" * 40, "workflow_run_id": 1234,
+                      "package_sha256": hashlib.sha256(package.read_bytes()).hexdigest()}
+    checkout = workflow("release.yml")["jobs"]["release"]["steps"][0]
+    assert checkout["with"]["ref"] == "${{ inputs.source_ref || github.event.release.tag_name || github.ref }}"

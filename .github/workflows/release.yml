@@ -12,6 +12,10 @@ on:
       tag:
         description: 'Release tag, for example v1.0.1. It is created from this branch if it does not exist.'
         required: true
+      source_ref:
+        description: 'Optional existing source ref to build with this workflow; the release tag must match it.'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -26,15 +30,16 @@ jobs:
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
       GH_TOKEN: ${{ github.token }}
+      WORKFLOW_COMMIT: ${{ github.workflow_sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event.release.tag_name || github.ref }}
+          ref: ${{ inputs.source_ref || github.event.release.tag_name || github.ref }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.13'
       - name: Install test dependencies
-        run: python -m pip install pillow==11.1.0 numpy==2.2.4 pyserial pytest cryptography
+        run: python -m pip install pillow==11.1.0 numpy==2.2.4 pyserial pyyaml pytest cryptography
       - name: The tag matches the app version
         run: |
           version=$(python -c "import json; print(json.load(open('app-builder.json'))['version'])")
@@ -52,6 +57,28 @@ jobs:
           cd build/cardputer
           cp "quartermaster_${VERSION}_all.deb" quartermaster.deb
           sha256sum quartermaster.deb "quartermaster_${VERSION}_all.deb" > SHA256SUMS
+      - name: Record the package source and publishing workflow
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          package = Path('build/cardputer/quartermaster.deb')
+          record = {
+              'schema': 1,
+              'repository': os.environ['GITHUB_REPOSITORY'],
+              'version': os.environ['VERSION'],
+              'tag': os.environ['TAG'],
+              'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+              'workflow_commit': os.environ['WORKFLOW_COMMIT'],
+              'workflow_run_id': int(os.environ['GITHUB_RUN_ID']),
+              'package_sha256': hashlib.sha256(package.read_bytes()).hexdigest(),
+          }
+          package.with_name('quartermaster-build.json').write_text(json.dumps(record, indent=2) + '\n')
+          PY
       - name: Release notes for this version
         run: |
           awk -v version="$VERSION" '$1 == "##" { on = ($2 == version) ; next } on' CHANGELOG.md > build/changes.md
@@ -74,7 +101,7 @@ jobs:
                 exit 1; }
             fi
             gh release create "$TAG" --target "$(git rev-parse HEAD)" \
-              --title "Quartermaster $VERSION for CardputerZero" --notes-file build/notes.md "${files[@]}"
+              --title "Quartermaster $VERSION for CardputerZero" --notes-file build/notes.md "${files[@]}" build/cardputer/quartermaster-build.json
             exit 0
           fi
           found=0
@@ -89,7 +116,7 @@ jobs:
           else
             git fetch --no-tags origin "refs/tags/$TAG"
             test "$(git rev-parse HEAD)" = "$(git rev-parse 'FETCH_HEAD^{commit}')"
-            gh release upload "$TAG" "${files[@]}"
+            gh release upload "$TAG" "${files[@]}" build/cardputer/quartermaster-build.json
           fi
       - name: Give a release published by hand its title and banner
         run: |

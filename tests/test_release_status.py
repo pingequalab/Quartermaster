@@ -236,3 +236,173 @@ def test_draft_release_cannot_be_reported_live(distribution):
     report = audit.run()
     assert row(report, "CardputerZero package")["status"] == "fail"
     assert rs.exit_code(report) == 1
+
+
+def dispatch_receipt(distribution):
+    audit, client, root = distribution
+    runs = client.data[root + "actions/runs?head_sha=" + "a" * 40 + "&per_page=100"]["workflow_runs"]
+    next(run for run in runs if run["name"] == "Release")["conclusion"] = "failure"
+    receipt = {"schema": 1, "repository": audit.repo, "version": audit.version, "tag": "v1.5.4",
+               "source_commit": "a" * 40, "workflow_commit": "c" * 40, "workflow_run_id": 42,
+               "package_sha256": hashlib.sha256(b"cardputer").hexdigest()}
+    run = {"id": 42, "name": "Release", "path": ".github/workflows/release.yml", "event": "workflow_dispatch",
+           "head_sha": "c" * 40, "status": "completed", "conclusion": "success"}
+    client.data[root + "actions/runs/42"] = run
+    return receipt, run
+
+
+def publish_receipt(distribution, receipt):
+    audit, client, root = distribution
+    text = receipt if isinstance(receipt, str) else json.dumps(receipt)
+    data = text.encode("utf-8")
+    name = "quartermaster-build.json"
+    url = "https://github.com/" + audit.repo + "/releases/download/v1.5.4/" + name
+    asset = {"name": name, "browser_download_url": url, "size": len(data),
+             "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "state": "uploaded"}
+    client.data[root + "releases/tags/v1.5.4"]["assets"].append(asset)
+    client.data[url] = text
+    return asset
+
+
+@pytest.mark.parametrize("original", ["failure", "missing", "running"])
+def test_explicit_dispatch_receipt_can_qualify_the_same_published_source(distribution, original):
+    audit, client, root = distribution
+    receipt, _ = dispatch_receipt(distribution)
+    runs = client.data[root + "actions/runs?head_sha=" + "a" * 40 + "&per_page=100"]["workflow_runs"]
+    if original == "missing":
+        runs[:] = [run for run in runs if run["name"] != "Release"]
+    elif original == "running":
+        next(run for run in runs if run["name"] == "Release")["status"] = "in_progress"
+    publish_receipt(distribution, receipt)
+    report = audit.run()
+    assert rs.exit_code(report) == 0
+    assert row(report, "Source and workflows")["status"] == "pass"
+    assert "dispatch 42" in row(report, "Source and workflows")["detail"]
+    assert any(url.endswith("quartermaster.deb") for url in client.downloaded)
+    assert any(url.endswith("quartermaster_1.5.4_all.deb") for url in client.downloaded)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("schema", True), ("schema", 2), ("repository", "other/Quartermaster"),
+    ("version", "1.5.5"), ("tag", "pi-v1.5.4"), ("source_commit", "b" * 40),
+    ("source_commit", None), ("workflow_commit", "c" * 39), ("workflow_commit", None),
+    ("workflow_run_id", True), ("workflow_run_id", "42"), ("workflow_run_id", 0),
+    ("workflow_run_id", 2**63), ("package_sha256", "f" * 64), ("package_sha256", None),
+])
+def test_dispatch_receipt_rejects_unrelated_or_malformed_evidence(distribution, key, value):
+    audit, _, _ = distribution
+    receipt, _ = dispatch_receipt(distribution)
+    receipt[key] = value
+    publish_receipt(distribution, receipt)
+    report = audit.run()
+    assert row(report, "Source and workflows")["status"] == "fail"
+    assert rs.exit_code(report) == 1
+
+
+@pytest.mark.parametrize("change", ["missing", "extra", "duplicate", "list", "broken"])
+def test_dispatch_receipt_requires_unambiguous_schema(distribution, change):
+    audit, _, _ = distribution
+    receipt, _ = dispatch_receipt(distribution)
+    if change == "missing":
+        del receipt["schema"]
+    elif change == "extra":
+        receipt["other"] = 1
+    elif change == "duplicate":
+        receipt = json.dumps(receipt)[:-1] + ', "schema": 1}'
+    elif change == "list":
+        receipt = "[]"
+    else:
+        receipt = "{"
+    publish_receipt(distribution, receipt)
+    assert row(audit.run(), "Source and workflows")["status"] == "fail"
+
+
+@pytest.mark.parametrize("key,value", [
+    ("id", 43), ("id", True), ("name", "Tests"), ("path", ".github/workflows/other.yml"),
+    ("event", "push"), ("head_sha", "b" * 40), ("conclusion", "failure"), ("conclusion", "cancelled"),
+])
+def test_dispatch_receipt_requires_its_exact_successful_release_workflow(distribution, key, value):
+    audit, _, _ = distribution
+    receipt, run = dispatch_receipt(distribution)
+    run[key] = value
+    publish_receipt(distribution, receipt)
+    assert row(audit.run(), "Source and workflows")["status"] == "fail"
+
+
+def test_dispatch_receipt_waits_until_the_workflow_finishes(distribution):
+    audit, _, _ = distribution
+    receipt, run = dispatch_receipt(distribution)
+    run.update(status="in_progress", conclusion=None)
+    publish_receipt(distribution, receipt)
+    assert row(audit.run(), "Source and workflows")["status"] == "pending"
+
+
+@pytest.mark.parametrize("change", ["digest", "size", "zero", "bool", "oversize", "url", "state", "body"])
+def test_dispatch_receipt_is_bounded_and_verified_against_published_metadata(distribution, change):
+    audit, client, _ = distribution
+    receipt, _ = dispatch_receipt(distribution)
+    asset = publish_receipt(distribution, receipt)
+    if change == "digest":
+        asset["digest"] = "sha256:" + "f" * 64
+    elif change == "size":
+        asset["size"] += 1
+    elif change == "zero":
+        asset["size"] = 0
+    elif change == "bool":
+        asset["size"] = True
+    elif change == "oversize":
+        asset["size"] = 16385
+    elif change == "url":
+        asset["browser_download_url"] = "https://example.com/quartermaster-build.json"
+    elif change == "state":
+        asset["state"] = "new"
+    else:
+        client.data[asset["browser_download_url"]] += " "
+    assert row(audit.run(), "Source and workflows")["status"] == "fail"
+
+
+@pytest.mark.parametrize("filename", ["quartermaster.deb", "quartermaster_1.5.4_all.deb"])
+def test_receipt_cannot_replace_either_official_package_download_check(distribution, filename):
+    audit, client, _ = distribution
+    receipt, _ = dispatch_receipt(distribution)
+    publish_receipt(distribution, receipt)
+    url = "https://github.com/" + audit.repo + "/releases/download/v1.5.4/" + filename
+    client.data[url] = b"tampered!"
+    report = audit.run()
+    assert row(report, "CardputerZero package")["status"] == "fail"
+    assert row(report, "Source and workflows")["status"] != "pass"
+
+
+@pytest.mark.parametrize("name", ["Tests", "Raspberry Pi prerelease", "Raspberry Pi images"])
+def test_receipt_cannot_qualify_any_other_workflow(distribution, name):
+    audit, client, root = distribution
+    receipt, _ = dispatch_receipt(distribution)
+    publish_receipt(distribution, receipt)
+    runs = client.data[root + "actions/runs?head_sha=" + "a" * 40 + "&per_page=100"]["workflow_runs"]
+    next(run for run in runs if run["name"] == name)["conclusion"] = "failure"
+    assert row(audit.run(), "Source and workflows")["status"] == "fail"
+
+
+def test_failed_legacy_release_without_receipt_still_fails(distribution):
+    audit, _, _ = distribution
+    dispatch_receipt(distribution)
+    report = audit.run()
+    assert row(report, "Source and workflows")["status"] == "fail"
+    assert "Release did not succeed" in row(report, "Source and workflows")["detail"]
+
+
+def test_missing_legacy_release_without_receipt_stays_pending(distribution):
+    audit, client, root = distribution
+    runs = client.data[root + "actions/runs?head_sha=" + "a" * 40 + "&per_page=100"]["workflow_runs"]
+    runs[:] = [run for run in runs if run["name"] != "Release"]
+    report = audit.run()
+    assert row(report, "Source and workflows")["status"] == "pending"
+    assert "No run found for Release" in row(report, "Source and workflows")["detail"]
+
+
+def test_successful_exact_head_release_keeps_legacy_flow(distribution):
+    audit, _, _ = distribution
+    publish_receipt(distribution, "not a receipt")
+    report = audit.run()
+    assert row(report, "Source and workflows")["status"] == "pass"
+    assert "dispatch" not in row(report, "Source and workflows")["detail"]
