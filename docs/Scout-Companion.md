@@ -154,6 +154,15 @@ lock as the existing Scout setup. It does not overwrite another profile or
 infer approval from ordinary saved preferences. Repeating approval on an
 unchanged valid setup leaves the marker unchanged.
 
+While this approved Companion profile is active, Quartermaster reserves the
+top connector for Scout before starting its ordinary accessory controllers.
+Top port USB, competing top-board controls and Cap LoRa probing are paused.
+Their saved preferences are retained; a saved USB preference of On does not
+enable USB routing while Scout owns these contacts. The app does not force
+an already active USB mux back to GPIO. If a previous application changed
+that routing, close it and restore the verified GPIO setup before connecting
+C5. The normal Companion preflight still requires the mux to be OFF.
+
 To withdraw only this approval with Quartermaster closed:
 
 ```sh

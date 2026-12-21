@@ -1,6 +1,6 @@
 # Quartermaster user guide
 
-This guide covers Quartermaster 1.5.12~rc6 on the M5Stack CardputerZero and the shared application features. This is a local test candidate, not a published stable store update. Interface translations and the native HackRF receiver are optional previews with their own acceptance limits.
+This guide covers Quartermaster 1.5.12~rc7 on the M5Stack CardputerZero and the shared application features. This is a local test candidate, not a published stable store update. Interface translations and the native HackRF receiver are optional previews with their own acceptance limits.
 It adds optional [exact channel sharing](../design/shared-channels.md), automatic recovery of verified Scout sessions and [one-action saved upload batches](uploads.md). Saved settings and ordinary automatic scanning are retained, and USB monitor mode remains Off by default. The [HackRF host-tools guide](hackrf-host-tools.md) covers the optional One and Pro setup separately. The [Scout GPIO guide](../Scout-GPIO-Flow.md) explains connection recovery and remaining long-duration limits.
 Its screenshots use rendered sample data. The installation pages link to the platform-specific downloads.
 CardputerZero and Waveshare DIY have separate packages and downloads. The DIY images remain marked

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.12~rc7
+
+- Reserve the CardputerZero top GPIO contacts for an approved Pingequa Companion profile before application startup can enable Top port USB or probe a competing top board. A saved Top port USB preference stays saved but is paused while Companion owns the connector. This prevents a successful GPIO migration from being undone when Quartermaster opens.
+- Show the conflicting connector controls as paused. Preserve ordinary CardputerZero, DIY and existing FLOW2 behavior when the Companion profile is not active. Wi-Fi assignments, Monitor mode, GPS source and saved node radio choices are unchanged.
+- This remains a local test candidate. Boot and GPS verification do not establish C5 transport, wireless hub reception or long-duration reliability.
+
 ## 1.5.12~rc6
 
 - Correct the Companion GPIO preflight for the reviewed CardputerZero kernel: its binary `leds-gpio` controls can report ON as `255` even with `max_brightness=1`. Verify the bound driver, binary range and inactive trigger before interpreting `1` or `255` as ON. The header mux must still be OFF and Scout power must be ON. Unknown states fail the check; it never rewrites power or mux values.
