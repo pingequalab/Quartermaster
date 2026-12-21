@@ -17,6 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 SHA = re.compile(r"[0-9a-f]{64}\Z")
+COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 STOCK = "https://cardputer.cc/generated/registry.json"
 M5_REGISTRY = "https://raw.githubusercontent.com/CardputerZero/CardputerZero.github.io/main/generated/registry.json"
 GHOST = "https://therezor.github.io/CardPuterZeroOS/store/catalog"
@@ -44,6 +45,14 @@ class SafeRedirect(HTTPRedirectHandler):
 def require(condition, message):
     if not condition:
         raise IntegrityError(message)
+
+
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "Duplicate build receipt field: " + key)
+        result[key] = value
+    return result
 
 
 class Client:
@@ -187,6 +196,52 @@ class Audit:
             actual = self.client.digest(asset["browser_download_url"], asset["size"])
             require(actual == expected, "Downloaded SHA-256 differs: " + name)
 
+    def cardputer_build_receipt(self):
+        """Qualify only an explicitly recorded dispatch of the immutable release source."""
+        name = "quartermaster-build.json"
+        if name not in self.releases.get("cardputer", (None, {}))[1]:
+            return False
+        asset = self.asset("cardputer", name)
+        require(type(asset.get("size")) is int and 0 < asset["size"] <= 16384,
+                "Invalid build receipt size")
+        text = self.asset_text("cardputer", name)
+        data = text.encode("utf-8")
+        require(len(data) == asset["size"], "Build receipt size differs")
+        self.verify_asset("cardputer", name, hashlib.sha256(data).hexdigest())
+        try:
+            record = json.loads(text, object_pairs_hook=unique_fields)
+        except json.JSONDecodeError as exc:
+            raise IntegrityError("Invalid build receipt JSON") from exc
+        fields = {"schema", "repository", "version", "tag", "source_commit", "workflow_commit",
+                  "workflow_run_id", "package_sha256"}
+        require(isinstance(record, dict) and set(record) == fields, "Invalid build receipt fields")
+        require(type(record["schema"]) is int and record["schema"] == 1, "Unsupported build receipt schema")
+        require(record["repository"] == self.repo and record["version"] == self.version and
+                record["tag"] == "v" + self.version, "Build receipt release differs")
+        require(isinstance(record["source_commit"], str) and COMMIT.fullmatch(record["source_commit"]) and
+                record["source_commit"] == self.commit, "Build receipt source differs")
+        require(isinstance(record["workflow_commit"], str) and COMMIT.fullmatch(record["workflow_commit"]),
+                "Invalid build receipt workflow commit")
+        run_id = record["workflow_run_id"]
+        require(type(run_id) is int and 0 < run_id < 2**63, "Invalid build receipt workflow run")
+        digest = record["package_sha256"]
+        require(isinstance(digest, str) and SHA.fullmatch(digest), "Invalid build receipt package SHA-256")
+        package = self.packages.get("cardputer")
+        if package is None:
+            raise Pending("Both CardputerZero package downloads must verify before using the build receipt")
+        require(package["sha256"] == digest, "Build receipt package differs")
+        for filename in ("quartermaster_" + self.version + "_all.deb", "quartermaster.deb"):
+            self.verify_asset("cardputer", filename, digest)
+        run = self.api("actions/runs/" + str(run_id))
+        require(isinstance(run, dict), "Invalid recorded workflow response")
+        require(type(run.get("id")) is int and run["id"] == run_id and run.get("name") == "Release" and
+                run.get("path") == ".github/workflows/release.yml" and run.get("event") == "workflow_dispatch" and
+                run.get("head_sha") == record["workflow_commit"], "Build receipt workflow differs")
+        if run.get("status") != "completed":
+            raise Pending("Recorded CardputerZero Release workflow is not completed")
+        require(run.get("conclusion") == "success", "Recorded CardputerZero Release workflow did not succeed")
+        return run_id
+
     def source(self):
         commits = []
         for tag in ("v" + self.version, "pi-v" + self.version):
@@ -204,15 +259,25 @@ class Audit:
         content = json.loads(base64.b64decode(manifest["content"], validate=False))
         require(content["version"] == self.version, "Tagged application version does not match")
         runs = self.api("actions/runs?head_sha=" + self.commit + "&per_page=100")["workflow_runs"]
+        recorded_release = None
         for name in ("Tests", "Release", "Raspberry Pi prerelease", "Raspberry Pi images"):
             matching = [run for run in runs if run["name"] == name and run["head_sha"] == self.commit]
+            latest = max(matching, key=lambda run: run["id"]) if matching else None
+            if name == "Release" and (latest is None or latest["status"] != "completed" or
+                                      latest["conclusion"] != "success"):
+                recorded_release = self.cardputer_build_receipt()
+                if recorded_release:
+                    continue
             if not matching:
                 raise Pending("No run found for " + name + " at the tagged commit")
-            latest = max(matching, key=lambda run: run["id"])
             if latest["status"] != "completed":
                 raise Pending(name + " is " + latest["status"])
             require(latest["conclusion"] == "success", name + " did not succeed")
-        return "Both tags and successful build/test/image workflows match " + self.commit
+        detail = "Both tags and successful build/test/image workflows match " + self.commit
+        if recorded_release:
+            detail = "Both tags, exact-source Tests/Pi workflows and CardputerZero package receipt verify " + self.commit
+            detail += "; successful Release dispatch " + str(recorded_release)
+        return detail
 
     def latest(self):
         release = self.api("releases/latest")
