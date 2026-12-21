@@ -1,25 +1,27 @@
 # Shared channel assignments
 
-**Share channels** is an optional scanning policy. It assigns exact enabled Wi-Fi frequencies to eligible
-USB adapters and verified local Quartermaster nodes. Ordinary **Auto** remains the default and keeps its
-existing scan requests. This policy does not change the saved monitor setting, band filters, GPS source,
-Bluetooth controller, credentials or recording format.
+Shared allocation underlies all three Channel priority choices: **Auto**, **Popular + full sweeps** and
+**Full + popular (2 USB)**. It assigns exact enabled Wi-Fi frequencies to eligible USB adapters and verified
+Quartermaster nodes. Supported native wireless leaves also require matching `coord1` hub/leaf firmware
+and fresh end-to-end receipts. Auto remains the default choice, with full sweeps of each assigned share.
+The other choices change visits inside the shares. Saved monitor settings, band filters, GPS source,
+Bluetooth controller, credentials and recording format are preserved.
 
 This is a scheduling feature, not a guarantee of more networks. Receiver sensitivity, antennas, movement,
 channel dwell, driver behavior and scan failures still affect reception. A successful scan operation is
 evidence that a request completed. It does not prove that every access point on every requested channel
 was heard. Compare saved unique Wi-Fi totals and scan outcomes over repeatable routes before preferring
-this policy to Auto.
+one visit schedule to another.
 
 ## Select the mode
 
 1. Stop Wardrive or Recon and wait for saving and radio cleanup to finish.
 2. Keep **USB monitor mode**, **Direct scans** and **Radio tuning** Off.
-3. Open **Settings > Scanning > Channel priority > Share channels**.
+3. Open **Settings > Scanning > Channel priority** and choose a visit mode.
 4. Connect any supported node normally. For Scout, use **Node > My nodes > Scout Cap** with its own USB
    socket empty while seated. Wait for GPS using the existing hardware screen.
-5. Start the activity and check **Hardware** for the assignment phase. To return to the previous behavior,
-   stop and save, then choose **Auto** under Channel priority.
+5. Start the activity and check **Hardware** for the assignment phase. Auto uses full assigned sweeps;
+   selecting it does not disable coordination. Stop and save before changing the visit mode.
 
 | Display | Meaning |
 | --- | --- |
@@ -33,7 +35,7 @@ this policy to Auto.
 | Some radios scan independently | Eligible participants share their work, but other receivers remain independent and can overlap. |
 | Independent radio status unknown | The current independent-radio inventory could not be confirmed. This is not a claim that every radio has a separate channel set. |
 | Restoring radio ownership | Cleanup is pending; ordinary USB requests are not yet permitted on an uncertain lease. |
-| Auto restored | The affected temporary USB ownership has been restored. The saved mode choice is unchanged. |
+| Independent scans restored | The affected temporary USB ownership has been restored. The saved mode choice is unchanged. |
 
 Two adapters can both display **5 + 6 GHz** while scanning different channels within those bands. Band
 badges describe the bands in the current request, not its exact frequency list. They do not establish
@@ -47,8 +49,9 @@ that two adapters are repeating the same channel share. A radio with **No channe
 | Built-in Wi-Fi included in the scan inventory | Ordinary NetworkManager scanning and internet access continue. Only fresh matching ordinary scan completions justify assigning its covered frequencies away from other participants. |
 | Verified supported local Quartermaster node | Receives an exact channel plan within its country, capabilities and saved band preference. A fresh status report and matching command acknowledgements establish its current assignment. |
 | Scout Cap scanner | Participates as a local native node through its existing verified GPIO connection on CardputerZero only. Its separate GPS connection is unchanged. |
+| Supported native wireless leaf | Participates only when its hub and leaf advertise `coord1`, its exact current plan has a correlated receipt, and its bounded Wi-Fi lease remains valid. Country, saved bands and Bluetooth choices remain constraints. |
 | Hub | Relays nodes and is not itself a scanning participant. |
-| Wireless, unsupported or unverified node | Keeps its existing independent behavior. Its presence is not evidence that USB work can be removed. |
+| Older, third-party, unsupported or unverified wireless node | Keeps its existing independent behavior. Its presence is not evidence that USB work can be removed. No board is automatically flashed. |
 | USB adapter with an explicit per-adapter band choice | Participates within the selected bands, using one shared scan owner. A 5 GHz choice never becomes a 2.4 or 6 GHz request during preparation or recovery. |
 | Disabled adapter | Does not receive shared scan work. |
 
@@ -77,7 +80,7 @@ band after work is divided.
 | Stock, one USB adapter and Scout | The USB adapter and Scout split only frequencies each can perform. Only a capable USB adapter can take 6 GHz. |
 | Stock, mixed dual-band and tri-band USB adapters | Both USB adapters participate. Frequencies available only to the tri-band adapter stay with it; overlapping capabilities can be divided. |
 | Stock, two tri-band USB adapters and Scout | Both USB adapters and Scout share the permitted target. Two radios can have the same band labels while receiving different channels. |
-| Multiple verified local nodes, with or without USB adapters | Each supported local node receives an exact share within its own capabilities and saved Wi-Fi bands. Unsupported or wireless nodes remain independent. |
+| Multiple verified native nodes, with or without USB adapters | Each qualified local node or `coord1` wireless leaf receives an exact share within its own capabilities and saved Wi-Fi bands. Other receivers remain independent. |
 
 The built-in radio's ordinary scan is indivisible. Quartermaster cannot assign it just channels 1, 6 and
 11 while leaving its other channels exclusively to Scout without changing that ordinary scan path.
@@ -166,6 +169,10 @@ still interrupt reception; no scheduling algorithm can recover a transmission th
 The scanner pins its effective request and callback before a scan begins. Discovery cannot relabel an old
 completion as evidence for a replacement adapter or a newer assignment. Stop, another recording, a changed
 node identity, a different country or a changed capability set invalidates the relevant generation.
+The accepted result bands are pinned separately from the current request. A narrower visit can retain
+fresh cached observations from the radio's supported, user-enabled bands without requesting those channels
+again. Existing age and recording checks still apply. Cached observations never qualify unrequested
+coverage or turn a preferred subset into a completed full share.
 Remembering a native node's target scope uses a separate stable source identifier. A reconnect can revise
 that known source's legal or selected frequencies, but receipts continue to use the new connection
 identity. The stable source identifier cannot make an old connection's status qualify a replacement.
@@ -175,13 +182,36 @@ identity. The stable source identifier cannot make an old connection's status qu
 `quartermaster/nodes/shared_channels.py` manages temporary owner-scoped node plan tickets. The ordinary
 node planner is retained as the fallback. A ticket is tied to the activity, recording generation, verified
 link identities, firmware, capabilities and settings context. It expires unless renewed.
-The running-status receipt is valid for at most 10 seconds, and the temporary node override lease lasts
-20 seconds without renewal. Neither value changes the independent Scout GPIO transport lease.
+The local running-status receipt is valid for at most 10 seconds, and the temporary host-side node override
+ticket lasts 20 seconds without renewal. Neither value changes the independent Scout GPIO transport lease.
 
-A usable node receipt includes the exact plan version, an accepted PLAN acknowledgement, an accepted
+A usable local node receipt includes the exact plan version, an accepted PLAN acknowledgement, an accepted
 START acknowledgement, and a fresh validated `@S` running-status record for the same recording. General
 serial traffic, a rising sweep counter or the word Live is not sufficient. A delayed status record that
 crosses a recording boundary cannot qualify the next recording.
+
+Wireless leaves use a different receipt path. `nodes.coordination` requires `coord1` on both the hub and
+leaf and a fresh correlated hub response before requesting a leaf lease. Each leaf response must match
+the request token, current recording, hub incarnation, leaf boot, activity epoch and exact plan version,
+channel masks, country and BLE flag. Its running and allowed flags must qualify current work. The host
+subtracts the complete request round trip from reported remaining lease time and uses an evidence age
+limit of eight seconds. Queueing a remote command, receiving a PLAN acknowledgement or observing a
+network does not replace that receipt.
+
+The firmware lease lasts at most ten seconds and gates only Wi-Fi scanning. A plan and its generations
+are captured together; a batch from an older generation prevents a new plan from qualifying until that
+batch ends. An active batch of the exact current generation can qualify, so a routine refresh does not
+force the radio to be idle. Expiry prevents new batches and the air-node wait checks expiry at 50 ms
+intervals before requesting a driver stop. This bounds the software check interval, not driver stop
+completion. Bluetooth and the ESP-NOW contact path retain their existing controls.
+
+The host limits routine coordination traffic to four requests per second with a burst of four, at most eight
+pending correlations and at most eight queued coordination commands per hub link. Saturation defers
+new requests rather than evicting observations or ordinary commands. Stale or mismatched evidence does
+not qualify sharing. Stop and a new recording clear the old correlation context; delayed responses
+cannot restart the old assignment. See [the protocol contract](../../firmware/PROTOCOL.md#native-wireless-coordination-coord1)
+for field definitions, expiry and compatibility boundaries. Software tests cover the supported 17-leaf
+capacity with synthetic traffic; physical cluster acceptance is still required.
 
 The node ticket's stage operation expands existing and proposed work. Its commit operation checks current
 expanded receipts and requires replacement frequencies for work removed from the final node shares.

@@ -113,9 +113,9 @@ def test_recovery_states_have_explicit_non_success_wording(state, label):
     assert phase_words(raw) == label
     assert "Channels shared" not in str(priority_rows(raw))
     if state in ("exhausted", "terminal"):
-        assert recovery_badge(raw) == "Auto restored"
+        assert recovery_badge(raw) == "Independent scans restored"
         raw["phase"] = "restoring"
-        assert recovery_badge(raw) != "Auto restored"
+        assert recovery_badge(raw) != "Independent scans restored"
 
 
 @pytest.mark.parametrize("kind", ["wardrive", "recon"])

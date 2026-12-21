@@ -20,10 +20,10 @@ def shared(**changes):
                      independent_participant_count=0), **changes)
 
 
-def test_shared_choice_is_separate_from_the_existing_default():
+def test_channel_visits_have_three_choices_over_common_allocation():
     entry = next(row for _, entries in config.SECTIONS for row in entries if row[0] == "wifi_channel_priority")
     assert entry[2] == [("auto", "Auto"), ("popular", "Popular + full sweeps"),
-                        ("coordinated", "Full + popular (2 USB)"), ("shared", "Share channels")]
+                        ("coordinated", "Full + popular (2 USB)")]
 
 
 @pytest.mark.parametrize("phase,label", [
@@ -74,17 +74,19 @@ def test_failed_shared_cleanup_is_not_reported_as_restored_early():
                     failure_phase="scan", failure_category="buffers")
     assert hardware_detail(status) == "Restoring radio ownership"
     assert "ordinary_restored" not in performance.channel_priority_snapshot(status)
-    assert "Auto restored" not in str(priority_rows(status))
+    assert "Independent scans restored" not in str(priority_rows(status))
     status["phase"] = "ordinary"
-    assert hardware_detail(status) == "Auto restored: scan / buffers"
-    assert ("Status", "Auto restored") in priority_rows(status)
+    assert hardware_detail(status) == "Independent scans restored: scan / buffers"
+    assert ("Status", "Independent scans restored") in priority_rows(status)
 
 
 @pytest.mark.parametrize("state,label", [("stopped", "Stopped"), ("off", "Auto"),
-                                        ("incompatible", "Needs Monitor, Direct scans and Radio tuning Off")])
+                                        ("incompatible", "Independent scanning")])
 def test_inactive_shared_status_does_not_reuse_last_committed_phase(state, label):
     status = shared(state=state)
-    assert phase_words(status) == hardware_detail(status) == label
+    assert phase_words(status) == label
+    assert hardware_detail(status) == ("Monitor, Direct scans or Radio tuning is enabled"
+                                       if state == "incompatible" else label)
 
 
 @pytest.mark.parametrize("value", [-1, True, 10 ** 1000, float("nan"), "private", []])
@@ -170,10 +172,10 @@ def test_shared_hardware_waits_for_final_receipts_then_reports_committed_plan(tm
         app.shutdown()
 
 
-def test_shared_idle_is_saved_intent_and_auto_has_no_sharing_card(tmp_path):
+def test_legacy_shared_and_auto_show_idle_coordination_intent(tmp_path):
     app = make_app(tmp_path, hw=Hardware(adapters=[USB]))
     try:
-        assert not any(c["title"] == "Channel priority" for c in screens.Hardware().cards(app))
+        assert any(c["title"] == "Channel priority" for c in screens.Hardware().cards(app))
         app.cfg["wifi_channel_priority"] = "shared"
         card = next(c for c in screens.Hardware().cards(app) if c["title"] == "Channel priority")
         assert card["right"] == ""

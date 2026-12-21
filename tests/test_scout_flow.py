@@ -300,6 +300,11 @@ typedef struct {bool show_hidden;int scan_type;struct {struct {unsigned min,max;
 static int done,step,mode,stops,records,logs;
 static bool scan_timing_ambiguous,last_known;
 static uint32_t now;
+enum {ROLE_USB, ROLE_HUB, ROLE_AIR};
+static struct {unsigned role;uint32_t gen;bool running;} node={ROLE_USB,7,true};
+static bool node_wifi_allowed(void) {return true;}
+static bool node_scan_begin(uint32_t gen) {return gen==7;}
+static void node_scan_end(void) {}
 static uint32_t node_ms(void) {now+=100;return now;}
 static int xSemaphoreTake(int semaphore,uint32_t wait) {
     (void)semaphore;if(!wait)return 0;

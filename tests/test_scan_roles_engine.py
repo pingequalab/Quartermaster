@@ -1,4 +1,4 @@
-"""Ordinary Auto coverage stays full-band without changing independent radio controls."""
+"""The retired high-band experiment stays off while shared Auto preserves capabilities."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -72,7 +72,7 @@ def test_disabled_internal_never_supplies_an_assumed_24_ghz_keeper():
 
 
 @pytest.mark.parametrize("initial_usb_count", [1, 2])
-def test_auto_startup_and_hotplug_keep_both_usb_radios_on_ordinary_scans(tmp_path, monkeypatch, initial_usb_count):
+def test_auto_startup_and_hotplug_share_without_rewriting_capabilities(tmp_path, monkeypatch, initial_usb_count):
     from tests.fakes import QuietFleet
 
     attached = [INTERNAL, USB, OTHER][:1 + initial_usb_count]
@@ -99,8 +99,17 @@ def test_auto_startup_and_hotplug_keep_both_usb_radios_on_ordinary_scans(tmp_pat
                            adapters=None, fleet=QuietFleet)
 
     def unchanged():
-        assert drive.fleet.adapters == attached
-        assert not any(any(key in radio for key in ("scan_plan", "scan_freqs", "scan_bands", "helper"))
+        # Scheduling metadata may change, but discovery capabilities and saved
+        # choices must not be rewritten to make a restricted share look native.
+        assert len(drive.fleet.adapters) == len(attached)
+        for actual, discovered in zip(drive.fleet.adapters, attached):
+            assert {key: actual[key] for key in discovered} == discovered
+            if actual["external"]:
+                assert actual["shared_scan"] is True
+                assert actual["scan_plan"].shared_scan_owner is True
+            else:
+                assert callable(actual["scan_observer"])
+        assert not any(any(key in radio for key in ("scan_freqs", "scan_bands", "helper"))
                        for radio in drive.fleet.adapters)
         assert all(radio["bands"] == ["2.4", "5", "6"] for radio in drive.fleet.adapters if radio["external"])
         assert drive._scan_roles is None and drive.cfg == saved
@@ -108,15 +117,19 @@ def test_auto_startup_and_hotplug_keep_both_usb_radios_on_ordinary_scans(tmp_pat
     try:
         drive.start()
         unchanged()
+        coordinator = drive._popular_channels
+        assert isinstance(coordinator, engine.shared_scan.Shared) and coordinator.visit_mode == "auto"
         assert recoveries and drive._usb_connections is not None
         for radios in ([INTERNAL, USB, OTHER], [INTERNAL, OTHER], [INTERNAL, USB, OTHER]):
             attached[:] = radios
             drive._follow_adapters()
             unchanged()
+            assert drive._popular_channels is coordinator
     finally:
         drive.stop()
         drive.wifi_names.close(timeout=2.0)
     assert recoveries[0].closed, "legacy ownership recovery must still receive cleanup"
+    assert coordinator.closed, "the activity's shared owner must also receive cleanup"
 
 
 def test_auto_passthrough_does_not_rewrite_an_independently_selected_plan():

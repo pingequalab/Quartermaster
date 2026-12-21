@@ -54,6 +54,14 @@ def channel_priority_snapshot(status):
             out["anchor_age_seconds"] = round(age, 1)
     if status.get("policy") == "shared":
         out["policy"] = "shared"
+        mode = status.get("visit_mode")
+        if isinstance(mode, str) and mode in ("auto", "popular", "coordinated"):
+            out["visit_mode"] = mode
+        priority, full = status.get("priority_usb_participant_count"), status.get("full_usb_participant_count")
+        if (type(priority) is int and type(full) is int and 0 <= priority <= 32 and 0 <= full <= 32
+                and priority + full <= 32 and (priority + full == 0 or
+                    status.get("state") == "active" and status.get("phase") == "shared")):
+            out.update(priority_usb_participant_count=priority, full_usb_participant_count=full)
         out.update(shared_recovery_snapshot(status))
         if status.get("phase") in ("preparing", "expanding", "settling", "shared", "recovering", "restoring", "ordinary"):
             out["phase"] = status["phase"]

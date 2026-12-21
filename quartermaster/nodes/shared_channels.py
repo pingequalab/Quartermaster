@@ -44,11 +44,15 @@ class SharedChannels:
         manager, found = self.manager, {}
         configured = {entry["id"] for entry in manager.configured}
         self._sources = {key: value for key, value in self._sources.items() if key in configured}
-        for node_id, link in manager.links.items():
+        candidates = dict(manager.air)
+        candidates.update(manager.links)  # A physical link wins over an old relayed route.
+        for node_id, link in candidates.items():
             entry, hello, identity = manager._entry(node_id), link.hello or {}, link.identity or {}
             caps = set(hello.get("capabilities", ()))
-            if not entry or entry.get("hub") or entry.get("wireless") or link.closed or not link.ready or \
-                    link.AIR or hello.get("protocol") != "1" or hello.get("board") not in BOARDS or \
+            wireless = link.AIR and entry and entry.get("wireless") and manager._wireless_coord.recognized(link)
+            if not entry or entry.get("hub") or (entry.get("wireless") and not wireless) or \
+                    link.closed or not link.ready or (link.AIR and not wireless) or \
+                    hello.get("protocol") != "1" or hello.get("board") not in BOARDS or \
                     identity.get("factory") != node_id or "block" in caps or \
                     not ({"wifi24", "wifi5"} & caps) or node_id in manager.identity_errors or \
                     not manager.supported(node_id):
@@ -68,7 +72,8 @@ class SharedChannels:
                               bool(manager._entry(link.node_id).get("ble")),
                               manager._entry(link.node_id).get("wifi_band", "auto"),
                               link.hello.get("board"), link.hello.get("firmware"),
-                              link.identity.get("factory"), link.identity.get("legacy"))
+                              link.identity.get("factory"), link.identity.get("legacy"),
+                              manager._wireless_coord.context(link) if link.AIR else ())
                              for key, link in self._links().items()))
         return manager.country, manager.bands, manager.ble, nodes
 
@@ -147,7 +152,7 @@ class SharedChannels:
             # This saved-source key only replaces its previous legal/user
             # target scope after reconnect. Ownership evidence must still use
             # the connection-specific participant_id and fresh plan receipts.
-            rows.append({"participant_id": participant_id, "source_id": self._sources.get(link.node_id),
+            row = {"participant_id": participant_id, "source_id": self._sources.get(link.node_id),
                          "recording_generation": manager.recording_generation,
                          "legal_frequencies": legal, "frequencies": current, "plan_version": plan.version,
                          "acknowledged": bool(acknowledged), "status_at": timestamp,
@@ -156,7 +161,12 @@ class SharedChannels:
                          "status_valid": valid_status,
                          "plan_refused": manager.refused.get(link.node_id) == plan.version,
                          "share_generation": ticket.generation if scoped else None,
-                         "share_phase": ticket.phase if scoped else ""})
+                         "share_phase": ticket.phase if scoped else "",
+                         "transport_kind": "wireless" if link.AIR else "local"}
+            if link.AIR:
+                row.update(manager._wireless_coord.status(link, plan))
+                row["operational_claim"] &= not manager._error(link.node_id) and set(current) <= set(legal)
+            rows.append(row)
         return tuple(rows)
 
     def independent_count(self, owner):

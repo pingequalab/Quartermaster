@@ -1,6 +1,7 @@
-"""Optional full-scan USB anchor with one bounded popular-channel companion.
+"""Retained legacy full-scan USB anchor and popular-channel companion.
 
-This policy never subtracts internal Wi-Fi or node coverage. Completed ordinary
+Current engines use shared_scan for all visit modes. This older controller never
+subtracts internal Wi-Fi or node coverage. Completed ordinary
 scans establish that the anchor is working, not that every advertised channel
 received airtime. The companion retains Popular's own periodic full sweeps.
 """
@@ -31,7 +32,7 @@ class _GuardedProfile:
 
 
 class Coordinated:
-    """Keep Auto unchanged until two distinct USB radios complete ordinary scans.
+    """Keep the legacy ordinary path until two USB radios complete ordinary scans.
 
     A topology change before activation requires new observations. Once assigned,
     a lost anchor, changed identity/capability, or ownership failure retires this

@@ -1,5 +1,7 @@
-"""Exact frequency sharing with expansion before reductions. Receipts establish
-operational scheduling, not RF reception. Ordinary Auto and GPS are unchanged.
+"""Exact frequency ownership with mode-specific visits inside each assigned share.
+
+Receipts establish operational scheduling, not RF reception. Priority visits
+cannot qualify a full share, and channel handoffs always expand before reducing.
 """
 from dataclasses import dataclass
 import math
@@ -8,6 +10,7 @@ import threading
 import time
 
 from quartermaster.radio import autoconnect, channel_priority, helper_client, managed_scan, selected_scan, work_plan
+from quartermaster.system.scan_policy import visit_mode
 from quartermaster.system.radio_choices import BANDS, frequency_band
 
 MAX_PARTICIPANTS = 32
@@ -88,7 +91,8 @@ def _incarnation(fingerprint):
 
 def _ordinary(adapter):
     out = dict(adapter)
-    for key in ("scan_plan", "scan_observer", "shared_scan", "shared_generation", "shared_revision"):
+    for key in ("scan_plan", "scan_observer", "shared_scan", "shared_generation", "shared_revision",
+                "shared_request", "shared_request_kind", "shared_assigned_freqs", "scan_result_bands"):
         out.pop(key, None)
     return out
 
@@ -126,6 +130,11 @@ class _Member:
     ready: bool = False
     cost_ms: float = 100.0
     receipt: tuple | None = None
+    schedule: object = None
+    schedule_epoch: tuple | None = None
+    pending_request: tuple | None = None
+    request_sequence: int = 0
+    last_success: float | None = None
 
 
 class _Share(selected_scan.Selection):
@@ -186,9 +195,12 @@ class _Share(selected_scan.Selection):
             if not set(frequencies).issubset(self.assignment["freqs"]):
                 controller._retire_locked("Shared channels are no longer enabled; restoring ordinary scans")
                 raise _Transition("Shared scan ownership restoration pending")
-        return dict(prepared, scan_freqs=list(frequencies),
-                    scan_bands=[b for b in BANDS if any(frequency_band(f) == b for f in frequencies)],
-                    shared_scan=True, shared_generation=generation, shared_revision=revision)
+            requested, kind, request = controller._request_locked(self.member)
+        return dict(prepared, scan_freqs=list(requested),
+                    scan_bands=[b for b in BANDS if any(frequency_band(f) == b for f in requested)],
+                    shared_scan=True, shared_generation=generation, shared_revision=revision,
+                    shared_request=request, shared_request_kind=kind, shared_assigned_freqs=tuple(frequencies),
+                    scan_result_bands=tuple(self.member.fingerprint[4]))
 
     def failed(self, adapter, exc):
         if isinstance(exc, _Transition):
@@ -223,7 +235,8 @@ class Shared:
         self.guard_factory, self.guard, self.own_guard = guard_factory, None, held is None
         self.held = held if held is not None else self._held
         self.lock, self.operations = threading.RLock(), threading.RLock()
-        self.enabled = cfg.get("wifi_channel_priority", "auto") == "shared"
+        self.visit_mode = visit_mode(cfg.get("wifi_channel_priority", "auto"))
+        self.enabled = True
         self.incompatible = any(cfg.get(k) for k in ("deep_scan", "direct_scan", "radio_tuning"))
         self.closed = self.retired = False
         self.generation = 0
@@ -254,15 +267,25 @@ class Shared:
         self.popular_channel_count = 0
         self.popular_history_ready = False
         self.popular = ()
+        self.priority_identity = None
         self.reason_code, self.recovery_state = "", ""
         self.recovery_attempts = 0
         self.recovery_due = self.recovery_stable_at = self.recovery_topology = None
         self.recovery_restore_deadline = None
         self.recoverable = False
         self.history, self.wall_clock = None, wall_clock
+        self.logs, self.history_factory = logs, history_factory
+        self.history_active = active or (lambda _: False)
         self.paused = _Paused()
-        if self.enabled and not self.incompatible and logs is not None:
-            self.history = history_factory(logs, active=active or (lambda _: False))
+
+    def _ensure_history(self, nodes):
+        # Stock Auto and Auto USB-only need no historical file reads. Native
+        # coexistence can use learned USB ownership preferences; priority
+        # visit modes need history only after an eligible USB appears.
+        if self.history is None and self.logs is not None and self.inventory and \
+                (self.visit_mode != "auto" or nodes) and not self.closed and not self.retired and \
+                not self._activity_stopped():
+            self.history = self.history_factory(self.logs, active=self.history_active)
             self.history.start()
 
     def _held(self, interface):
@@ -323,7 +346,8 @@ class Shared:
             name, generation = row.get("participant_id"), row.get("recording_generation")
             legal, frequencies = _frequencies(row.get("legal_frequencies")), _frequencies(row.get("frequencies"))
             if not isinstance(name, str) or not _NODE_ID.fullmatch(name) or type(generation) is not int or \
-                    generation < 0 or not legal or frequencies is None or not set(frequencies).issubset(legal):
+                    generation < 0 or not legal or any(frequency_band(f) not in ("2.4", "5") for f in legal) or \
+                    frequencies is None or not set(frequencies).issubset(legal):
                 valid = False
                 continue
             if name in result:
@@ -563,6 +587,44 @@ class Shared:
             member.current = frequencies
             member.revision += 1
             member.receipt = None
+            member.schedule, member.schedule_epoch, member.pending_request = None, None, None
+            member.last_success = None
+
+    def _priority_members_locked(self, profile):
+        if self.visit_mode == "auto" or self.state != "active" or self.phase != "shared" or \
+                self.closed or self.retired or profile is None:
+            return ()
+        candidates = tuple(key for key, member in sorted(self.members.items())
+                           if member.current and member.ready and self._fresh(member) and
+                           profile.usable(member.current, self.wall_clock()))
+        if self.visit_mode == "popular":
+            return candidates
+        if len(self.members) < 2 or not candidates:
+            return ()
+        if self.priority_identity not in candidates:
+            self.priority_identity = candidates[0]
+        return (self.priority_identity,)
+
+    def _request_locked(self, member):
+        """Choose a fenced request within one owned share, without another lease."""
+        profile = self.history.snapshot() if self.history is not None else None
+        priority = member.identity in self._priority_members_locked(profile)
+        epoch = (self.generation, member.revision)
+        if member.schedule is None or member.schedule_epoch != epoch:
+            member.schedule = channel_priority.Scheduler(member.current,
+                profile if priority else None, clock=self.clock, wall_clock=self.wall_clock)
+            member.schedule_epoch = epoch
+        else:
+            member.schedule.update(member.current, profile if priority else None)
+        requested, kind = member.schedule.next()
+        if not requested or not set(requested).issubset(member.current) or \
+                kind == "full" and requested != member.current:
+            self._retire_locked("Invalid shared scan receipt; restoring ordinary scans")
+            raise _Transition("Shared scan ownership restoration pending")
+        member.request_sequence += 1
+        token = member.request_sequence
+        member.pending_request = (self.generation, member.revision, token, kind, requested, member.current)
+        return requested, kind, token
 
     def _fresh(self, member):
         if member.current == ():
@@ -591,6 +653,8 @@ class Shared:
         self.usb_transition = {}
         for member in self.members.values():
             member.receipt = None
+            member.schedule, member.schedule_epoch, member.pending_request = None, None, None
+            member.last_success = None
         self._stage_usb_locked()
 
     def _stage_usb_locked(self):
@@ -652,7 +716,8 @@ class Shared:
             with self.lock:
                 if not self.retired:
                     self._reconcile_locked()
-            rows = self._nodes()
+            rows, inventory_known = self._nodes(validate=True)
+            self._ensure_history(rows)
             generations = {row["recording_generation"] for row in rows.values()}
             with self.lock:
                 for key, row in rows.items():
@@ -680,7 +745,7 @@ class Shared:
                 rows = {key: row for key, row in rows.items() if key not in self.suspended_nodes}
             signatures = {k: (r["recording_generation"], r["legal_frequencies"]) for k, r in rows.items()}
             count = self._node_call("channel_independent_count", self.owner) if self.nodes is not None else 0
-            self.independent_count_known = type(count) is int and 0 <= count <= MAX_PARTICIPANTS
+            self.independent_count_known = inventory_known and type(count) is int and 0 <= count <= MAX_PARTICIPANTS
             self.independent_node_count = count if self.independent_count_known else MAX_PARTICIPANTS
             action = None
             topology_changed = signatures != self.node_signatures
@@ -855,14 +920,23 @@ class Shared:
         def completed(adapter, outcome, duration):
             with self.lock:
                 generation = adapter.get("shared_generation")
-                if self.closed or self.retired or self._activity_stopped() or generation != self.generation or \
+                if self.closed or self.retired or self._activity_stopped() or type(generation) is not int or \
+                        generation != self.generation or \
                         self.members.get(member.identity) is not member or _fingerprint(adapter) != member.fingerprint:
                     return
                 actual = _frequencies(adapter.get("scan_freqs"))
+                assigned = _frequencies(adapter.get("shared_assigned_freqs"))
+                kind, token = adapter.get("shared_request_kind"), adapter.get("shared_request")
+                expected = (generation, member.revision, token, kind, actual, assigned)
                 if adapter.get("shared_generation") != generation or adapter.get("shared_revision") != member.revision or \
-                        adapter.get("scan_policy") != "selected-bands" or actual != member.current or \
+                        type(adapter.get("shared_revision")) is not int or \
+                        adapter.get("scan_policy") != "selected-bands" or assigned != member.current or \
+                        adapter.get("scan_result_bands") != member.fingerprint[4] or \
+                        type(token) is not int or token <= 0 or member.pending_request != expected or \
+                        kind not in ("full", "priority") or not actual or not set(actual).issubset(assigned) or \
                         member.plan.proxy is None or member.plan.proxy.state != "ready":
                     return
+                member.pending_request = None
                 if not _finite(duration) or duration < 0:
                     member.receipt = None
                     self._retire_locked("Invalid shared scan receipt; restoring ordinary scans")
@@ -870,6 +944,17 @@ class Shared:
                 if outcome != "completed":
                     member.receipt = None
                     self._quarantine_locked(member)
+                    return
+                if member.schedule is None or not member.schedule.succeeded(kind, actual):
+                    self._retire_locked("Invalid shared scan receipt; restoring ordinary scans")
+                    return
+                member.last_success = self.clock()
+                if kind == "priority":
+                    # A preferred subset proves only that request. It cannot
+                    # renew full coverage or distort the full-share cost.
+                    return
+                if actual != member.current:
+                    self._retire_locked("Invalid shared scan receipt; restoring ordinary scans")
                     return
                 member.receipt = (generation, member.revision, actual, self.clock())
                 if actual:
@@ -961,6 +1046,11 @@ class Shared:
     @property
     def status(self):
         with self.lock:
+            profile = self.history.snapshot() if self.history is not None else None
+            priority = self._priority_members_locked(profile)
+            full_count = (sum(bool(member.current) for member in self.members.values()) - len(priority)
+                          if not self.closed and not self.retired and self.state == "active" and self.phase == "shared"
+                          else 0)
             remaining = None
             if self.retired and self.recovery_state in ("stabilizing", "backoff"):
                 now = self.clock()
@@ -969,6 +1059,8 @@ class Shared:
                             RECOVERY_STABLE_SECONDS)
                 remaining = min(300., max(0., until - now))
             return {"policy": "shared", "state": "stopped" if self.closed else self.state,
+                    "visit_mode": self.visit_mode, "priority_usb_participant_count": len(priority),
+                    "full_usb_participant_count": full_count,
                     "phase": self.phase, "reason": self.reason, "generation": self.generation,
                     "ordinary_restored": self.ordinary_restored,
                     "reason_code": self.reason_code, "recovery_state": self.recovery_state,

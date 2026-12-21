@@ -4,7 +4,7 @@ from copy import deepcopy
 import threading
 import pytest
 
-from quartermaster.radio import helper_client, managed_scan, scan_roles, selected_scan, wifi
+from quartermaster.radio import helper_client, managed_scan, scan_roles, selected_scan, shared_scan, wifi
 from tests.test_scan_roles import INTERNAL, USB, OTHER, Helper, Proxy as AutoProxy
 
 
@@ -403,7 +403,12 @@ def test_mode_lifecycle_preserves_scout_gps_recording_and_restores_selected_radi
         def close(self): calls.append(("restore",))
     def plans(**kwargs):
         return original(guard_factory=Guard, connect=lambda: (SelectedHelper(), "", ""), proxy=Proxy, **kwargs)
+    class Shared(shared_scan.Shared):
+        def __init__(self, cfg, logs, **options):
+            super().__init__(cfg, logs, connect=lambda: (SelectedHelper(), "", ""), proxy=Proxy,
+                             guard_factory=Guard, **options)
     monkeypatch.setattr(selected_scan, "Selections", plans)
+    monkeypatch.setattr(engine.shared_scan, "Shared", Shared)
     monkeypatch.setattr(engine.autoconnect, "Guard", Guard)
     scout = Scout()
     mode = mode_make(kind, tmp_path, scout=scout)
@@ -412,15 +417,36 @@ def test_mode_lifecycle_preserves_scout_gps_recording_and_restores_selected_radi
     monkeypatch.setattr(mode, "_housekeeping", lambda *args: None)
     mode.start()
     adapter = mode.fleet.adapters[0]
-    assert adapter["scan_plan"].prepare(adapter, threading.Event())["scan_bands"] == ["5", "6"]
-    assert mode.fleet.adapters[1].get("scan_plan") is None
+    prepared = adapter["scan_plan"].prepare(adapter, threading.Event())
+    assert prepared["scan_bands"] == ["5", "6"]
+    adapter["scan_observer"](prepared, "completed", .1)
+    assert all(row["scan_plan"].shared_scan_owner for row in mode.fleet.adapters)
+    for _ in range(20):
+        for row in mode.fleet.adapters:
+            request = row["scan_plan"].prepare(row, threading.Event())
+            if request.get("scan_policy") == "selected-bands":
+                row["scan_observer"](request, "completed", .1)
+        mode._popular_channels._tick()
+        if mode._channel_priority_status()["state"] == "active":
+            break
+    assert mode._channel_priority_status()["state"] == "active"
+    members = tuple(mode._popular_channels.members.values())
+    shares = [set(member.current) for member in members]
+    assert set.union(*shares) == set(USB["freqs"])
+    assert sum(map(len, shares)) == len(USB["freqs"])
+    chosen = mode._popular_channels.members[USB["radio_id"]]
+    assert set(chosen.current) <= {5180, 5260, 5955, 6115}
+    assert all(member.plan.proxy.calls == ["open"] for member in members)
     assert scout.owner is mode and mode.gps.snapshot() == FIX
-    assert mode._selected_scan_status()[0]["state"] == "active"
+    assert mode._selected_scan_status() == []  # Shared is the single owner of explicit and Auto radios.
     mode.stop()
-    plan = mode._closed_selected_scans.plans[next(iter(mode._closed_selected_scans.plans))]
-    plan.cleanup.join(2)
-    assert plan.proxy.calls == ["open", "close"] and scout.owner is None
-    assert mode._selected_scan_status()[0]["state"] == "stopped"
+    for member in members:
+        plan = member.plan
+        plan.cleanup.join(2)
+        assert not plan.cleanup.is_alive() and plan.proxy.calls == ["open", "close"]
+        assert plan.proxy.state == "restored"
+    assert scout.owner is None and mode._channel_priority_status()["state"] == "stopped"
+    assert mode.cfg["radio_assignments"] == {USB["radio_id"]: {"mode": "5+6", "band_schema": 1}}
     assert any(c[0] == "restore" for c in calls)
     assert recorded(mode, kind)
     check_released(mode, kind)
@@ -458,6 +484,9 @@ def test_monitor_hotplug_cannot_claim_sibling_before_selected_lease_restores(tmp
                         original(held=lambda _: True, connect=lambda: (SelectedHelper(), "", ""), proxy=WaitingProxy))
     mode = mode_make(kind, tmp_path, fleet=QuietFleet)
     mode.adapters = [USB, OTHER]
+    # Monitor mode uses independent selections; Shared must not acquire these
+    # radios before the monitor hotplug path exercises its restoration barrier.
+    mode.cfg["deep_scan"] = True
     mode.cfg["radio_assignments"] = {USB["radio_id"]: {"mode": "5+6", "band_schema": 1}}
     monkeypatch.setattr(mode, "_housekeeping", lambda *args: None)
     mode.start()

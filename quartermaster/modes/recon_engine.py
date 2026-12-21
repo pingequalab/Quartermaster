@@ -25,7 +25,7 @@ from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.tracker import distance_m
 from quartermaster.logbook.timed_position import TimedPositions, timed
 from quartermaster.modes.engine import BANDS, DEFAULT_ROOT, MIN_FREE_BYTES, _ScoutSession, _stop_deep, _stop_source
-from quartermaster.radio import coordinated_scan, selected_scan, deepscan, shared_scan
+from quartermaster.radio import selected_scan, deepscan, shared_scan
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.system import radio_choices
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
@@ -285,19 +285,12 @@ class Recon:
             return result
 
     def _priority_roles(self, adapters):
-        policy = self.cfg.get("wifi_channel_priority", "auto")
-        if policy not in ("popular", "coordinated", "shared"):
-            return adapters
         with self._scan_policy_lock:
             if self._stop.is_set():
                 return []
             if self._popular_channels is None:
-                if policy == "shared":
-                    self._popular_channels = shared_scan.Shared(self.cfg, self.root / "logs", nodes=self.nodes, owner=self,
-                                                                stopping=self._stop.is_set)
-                else:
-                    factory = coordinated_scan.Coordinated if policy == "coordinated" else selected_scan.Popular
-                    self._popular_channels = factory(self.cfg, self.root / "logs")
+                self._popular_channels = shared_scan.Shared(self.cfg, self.root / "logs", nodes=self.nodes, owner=self,
+                                                            stopping=self._stop.is_set)
             return self._popular_channels.attach(adapters)
 
     def _close_scan_policies(self):

@@ -441,23 +441,23 @@ def coordinated_screens(app, shot):
         app.pop()
         app.pop()
         app.hw.adapters = [dict(ADAPTERS[0]), dict(ADAPTERS[0], interface="wlan2", phy="phy2"), ADAPTERS[-1]]
-        current = {"policy": "coordinated", "state": "active", "phase": "priority",
-                   "interface": "wlan2", "anchor_interface": "wlan1", "anchor_age_seconds": 4.2,
-                   "history_channels": 7, "full_age_seconds": 8.3, "full_sweeps": 5,
-                   "priority_sweeps": 8, "priority_passes": 1}
+        current = {"policy": "shared", "visit_mode": "coordinated", "state": "active", "phase": "shared",
+                   "generation": 3, "participant_count": 2, "fixed_participant_count": 1,
+                   "independent_participant_count": 0, "uncovered_channels": 0,
+                   "priority_usb_participant_count": 1, "full_usb_participant_count": 1}
         app.recon.state = "running"
         app.recon.radio_status = lambda: [dict(interface=adapter["interface"], bands=adapter["bands"], sweeps=12,
-                active_bands=adapter["bands"], active_policy="popular-priority" if index == 1 else "auto")
+                active_bands=adapter["bands"], active_policy="selected-bands" if index < 2 else "auto")
                 for index, adapter in enumerate(app.hw.adapters)]
         app.recon._channel_priority_status = lambda: current
         page = screens.Hardware()
         app.push(page)
         page.top = next(i for i, row in enumerate(page.cards(app)) if row["title"].startswith("Channel priority"))
         shot("hardware-coordinated")
-        current.update(state="pending", reason="Waiting for completed full USB scans")
+        current.update(state="pending", phase="expanding", priority_usb_participant_count=0, full_usb_participant_count=0)
         shot("coordinated-waiting")
         app.pop()
-        current.update(state="active", reason="")
+        current.update(state="active", phase="shared", priority_usb_participant_count=1, full_usb_participant_count=1)
         app.recon.state = state
         page = DrivePerformance(app.root / "logs" / "sample-coordinated.performance.json")
         page.found = {"seconds": 180, "channel_priority": current}
@@ -488,11 +488,11 @@ def shared_screens(app, shot):
                ("wifi_channel_priority", "deep_scan", "direct_scan", "radio_tuning")}
     state, radio_status, priority_status = app.recon.state, app.recon.radio_status, app.recon._channel_priority_status
     adapters = app.hw.adapters
-    current = {"policy": "shared", "state": "pending", "phase": "preparing", "generation": 3,
+    current = {"policy": "shared", "visit_mode": "auto", "state": "pending", "phase": "preparing", "generation": 3,
                "participant_count": 2, "usb_participant_count": 2, "node_participant_count": 0,
                "fixed_participant_count": 1, "uncovered_channels": 0, "independent_participant_count": 0}
     try:
-        app.cfg.update(wifi_channel_priority="shared", deep_scan=False, direct_scan=False, radio_tuning=False)
+        app.cfg.update(wifi_channel_priority="auto", deep_scan=False, direct_scan=False, radio_tuning=False)
         app.hw.adapters = [dict(ADAPTERS[0]), dict(ADAPTERS[0], interface="wlan2", phy="phy2"),
                            dict(ADAPTERS[-1])]
         app.recon.state = "running"

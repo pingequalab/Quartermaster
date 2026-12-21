@@ -497,6 +497,25 @@ class AdapterScanner:
             for plan in self._plans:
                 plan.release(self.interface)
 
+    @staticmethod
+    def _shared_plan_restored(plan):
+        # Capability revisions can replace a Shared plan without replacing this
+        # physical scanner. Keep unsafe or unfinished owners for final cleanup;
+        # only discard closed owners whose restoration has actually completed.
+        if getattr(plan, "shared_scan_owner", False) is not True or getattr(plan, "closed", False) is not True:
+            return False
+        cleanup = getattr(plan, "cleanup", None)
+        if cleanup is not None and cleanup.is_alive():
+            return False
+        proxy = getattr(plan, "proxy", None)
+        return proxy is None or proxy.state in ("fallback", "restored")
+
+    def _remember_plan(self, plan):
+        self._plans = [held for held in self._plans
+                       if held is plan or not self._shared_plan_restored(held)]
+        if plan is not None and not any(held is plan for held in self._plans):
+            self._plans.append(plan)
+
     @property
     def scan_adapter(self):
         return self._scan_adapter if self._scan_adapter is not None else self.adapter
@@ -532,8 +551,7 @@ class AdapterScanner:
             if health_error:
                 self.last_error = health_error
                 raise ScanUnavailable(health_error)
-            if plan is not None and not any(held is plan for held in self._plans):
-                self._plans.append(plan)
+            self._remember_plan(plan)
             self._scan_adapter = plan.prepare(source, self.halt) if plan is not None else source
             if self.halt.is_set():
                 self._scan_outcome = "cancelled"
@@ -578,7 +596,7 @@ class AdapterScanner:
                     # Discovery may already have replaced self.adapter. Use
                     # this sweep's effective request and original callback.
                     observed = dict(self.scan_adapter)
-                    for key in ("freqs", "bands", "scan_freqs", "scan_bands"):
+                    for key in ("freqs", "bands", "scan_freqs", "scan_bands", "shared_assigned_freqs", "scan_result_bands"):
                         if key in observed:
                             observed[key] = tuple(observed[key])
                     observer(observed, self.last_scan_outcome, max(0.0, self.clock() - observed_at))
@@ -664,9 +682,15 @@ class AdapterScanner:
         limit = int(kept * 1000) + 1500
         handed, self._handed = self._handed, {}
         networks = []
+        result_bands = self.scan_adapter.get("scan_bands")
+        if self.scan_adapter.get("shared_scan") is True:
+            # A narrow visit does not erase fresh observations already held by
+            # this radio. Its immutable allowance retains supported, saved
+            # enabled bands; only the exact request can qualify scan coverage.
+            result_bands = self.scan_adapter.get("scan_result_bands", result_bands)
         for net in parse_iw_scan(recent(text, limit)):
             stamp = net.pop("stamp")
-            if "scan_bands" in self.scan_adapter and net["band"] not in self.scan_adapter["scan_bands"]:
+            if result_bands is not None and net["band"] not in result_bands:
                 continue
             if net["rssi"] is None or (net["last_seen_ms"] is not None and net["last_seen_ms"] > limit):
                 continue

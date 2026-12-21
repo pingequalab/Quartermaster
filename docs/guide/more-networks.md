@@ -24,10 +24,11 @@ For 6 GHz you need a Wi-Fi 6E adapter (MT7921AU or MT7925U). See [Wi-Fi adapters
 
 ## How fast an adapter scans
 
-A scan request lets the driver choose among the adapter's enabled channels. Its duration depends on the
-driver, firmware, regulatory settings and connection state. Ordinary Auto scanning does not pass a
-per-adapter frequency restriction. With **Pause between sweeps** set to **None**, Quartermaster adds no
-configured pause between successful scans:
+A scan request is limited by the adapter's enabled channels. Its duration depends on the driver,
+firmware, regulatory settings and connection state. In this candidate, Channel priority **Auto** gives
+eligible participants exact shares and requests full sweeps of those shares. The built-in radio and
+independent fallback paths retain their ordinary scan requests. With **Pause between sweeps** set to
+**None**, Quartermaster adds no configured pause between successful scans:
 
 - **The next sweep is asked for promptly.** Where kernel scan events are available, Quartermaster reads the results after observing completion and asks for the next sweep. It keeps a 1.6-second minimum request gap, measured from the previous sweep's start, to avoid NetworkManager deferring a request that arrives too soon. A USB sweep that already takes several seconds normally needs no additional wait for this gap.
 - **Long sweeps are read as they go.** A sweep over three bands can take several seconds. Every 2 seconds Quartermaster reads what the adapter has heard so far, so a network reaches the screen and the alerts within about 2 seconds of being heard.
@@ -38,23 +39,26 @@ NetworkManager can schedule a connected adapter differently because it must also
 The built-in Wi-Fi keeps that responsibility when it provides internet access. Measure its actual scan
 rate rather than assuming the same timing as a disconnected USB adapter.
 
-The optional [Channel priority experiment](channel-priority.md) revisits learned channels on one eligible
-USB radio between full sweeps. Auto remains unchanged. A shorter priority sweep is not equivalent to a
-faster full-band sweep, and rare-channel networks can be delayed or missed while moving. Compare both
-coverage and unique-network yield before keeping the experiment enabled.
+All three [Channel priority choices](channel-priority.md) use the same shared allocation. Auto scans
+full assigned shares. Popular + full sweeps adds learned-channel revisits within each eligible USB
+share; Full + popular (2 USB) gives one stable USB that visit pattern when at least two can participate.
+A shorter priority sweep is not equivalent to a faster full assigned sweep, and rare-channel networks
+can be delayed or missed while moving. Compare coverage and unique-network yield across the schedules.
 
 **Pause between sweeps** adds a rest after each sweep to save battery. [Power guard](power.md) spaces out the sweeps of an adapter only while USB power runs short. To hear each channel more often, add adapters or [nodes](nodes.md).
 
 The completed-scan rate is a measurement, not a speed limit. For example, one completed scan every five
-seconds is twelve scans per minute on that adapter. Two adapters run independently. Adding their rates
-does not mean they find twice as many unique networks, because their coverage overlaps. Country settings,
+seconds is twelve scans per minute on that adapter. Two adapters can work concurrently on different
+shares. Adding their rates does not mean they find twice as many unique networks: shares can differ in
+size and reception, and handoff or independent receivers can overlap. Country settings,
 driver behavior, connected-network traffic and the number of enabled channels can affect the rate.
 
 Wardrive temporarily [pauses saved-network auto-connect](wifi-adapters.md#automatic-connections-during-a-wardrive)
 on eligible disconnected USB scanners. Avoiding a connection attempt can prevent an interruption, but it
 does not shorten a radio's channel dwell or guarantee a faster sweep. Ordinary NetworkManager requests
-retain their empty options, with no automatic per-adapter band restriction. An explicit band selection
-changes that adapter's requested frequencies without shortening dwell. Completion notifications remove a polling delay, and a persistent
+retain their empty options on built-in and ordinary fallback paths. Eligible shared USB workers use
+owned requests for their assigned frequencies. An explicit adapter band selection constrains that
+assignment without shortening dwell. Completion notifications remove a polling delay, and a persistent
 D-Bus connection avoids starting a new request process each time. Neither bypasses the driver's scan
 schedule. Compare saved **Performance** reports for sweep counts, mean duration,
 scan errors and GPS gaps under similar conditions; a higher scan count alone is not proof of better coverage.

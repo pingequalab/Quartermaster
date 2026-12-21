@@ -40,6 +40,10 @@ def native():
 
 
 def cleanup(test):
+    # A retirement discovered inside a native stage call starts restoration on
+    # the next tick. Start that work before joining the immediate fake helper,
+    # so virtual-time retries do not race the operating-system worker schedule.
+    test.subject._tick()
     for member in tuple(test.subject.members.values()) + tuple(
             item for item, _ in test.subject.retiring.values()):
         if member.plan.cleanup is not None and member.plan.proxy.recovery_ok:
@@ -473,14 +477,19 @@ def test_unchanged_or_unsafe_stage_failure_is_not_automatically_retried(native, 
     assert native.host.subject.recovery_attempts == 0
 
 
-def test_settings_and_auto_are_unchanged_by_recovery_policy():
+def test_stock_auto_keeps_settings_and_never_acquires_usb_ownership():
     cfg = {"wifi_channel_priority": "auto", "deep_scan": False, "radio_assignments": {},
            "scout_scan_band": "5", "wifi_bands": "all", "gps_source": "auto"}
     before = deepcopy(cfg)
     subject = shared_scan.Shared(cfg)
-    rows = [INTERNAL, radio(1), radio(2)]
-    assert subject.attach(rows) is rows
+    rows = [INTERNAL]
+    sources = subject.attach(rows)
+    assert len(sources) == 1 and "scan_plan" not in sources[0]
+    sources[0]["scan_observer"](sources[0], "completed", .1)
     subject._tick()
-    assert not subject.members and subject.status["state"] == "off"
+    subject._tick()
+    assert not subject.members and subject.status["state"] == "active"
+    assert subject.status["visit_mode"] == "auto"
+    assert subject.guard is None and subject.history is None
     assert subject.recovery_attempts == 0 and cfg == before
     subject.close()

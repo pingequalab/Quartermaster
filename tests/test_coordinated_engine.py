@@ -1,4 +1,4 @@
-"""The optional coordinator joins both engines without changing ordinary Auto."""
+"""Visit choices share one coordinator and cannot acquire parallel scan owners."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -10,8 +10,8 @@ from quartermaster.modes import engine, recon_engine
 
 
 @pytest.mark.parametrize("owner", [engine.Wardrive, recon_engine.Recon])
-@pytest.mark.parametrize("policy", ["auto", "popular", "coordinated"])
-def test_engine_chooses_only_requested_policy_and_reuses_session(owner, policy, tmp_path, monkeypatch):
+@pytest.mark.parametrize("policy", ["auto", "popular", "coordinated", "shared"])
+def test_engine_uses_shared_ownership_for_every_visit_mode(owner, policy, tmp_path, monkeypatch):
     created = []
     adapters = [dict(interface="wlan0", external=False), dict(interface="wlan1", external=True)]
 
@@ -26,32 +26,34 @@ def test_engine_chooses_only_requested_policy_and_reuses_session(owner, policy, 
                 return rows
         return Policy
 
-    monkeypatch.setattr(engine.selected_scan, "Popular", factory("popular"))
-    monkeypatch.setattr(engine.coordinated_scan, "Coordinated", factory("coordinated"))
+    def forbidden(*args, **kwargs):
+        pytest.fail("Visit scheduling must not create an independent Popular owner")
+
+    monkeypatch.setattr(engine.selected_scan, "Popular", forbidden)
+    monkeypatch.setattr(engine.shared_scan, "Shared", factory("shared"))
     cfg = dict(wifi_channel_priority=policy, deep_scan=False, scout_scan_band="5", gps_source="auto",
                radio_assignments={}, wifi_bands="all")
     before = deepcopy(cfg)
     mode = SimpleNamespace(cfg=cfg, lora_only=False, _popular_channels=None, root=tmp_path,
                            logs=tmp_path / "logs", owns_log=lambda _: False,
-                           _scan_policy_lock=threading.Lock(), _stop=threading.Event())
+                           _scan_policy_lock=threading.Lock(), _stop=threading.Event(), nodes=None,
+                           _usb_connection_status=lambda: {})
     assert owner._priority_roles(mode, adapters) is adapters
     assert owner._priority_roles(mode, adapters) is adapters
     assert cfg == before
-    if policy == "auto":
-        assert not created and mode._popular_channels is None
-    else:
-        assert len(created) == 1 and created[0][0] == policy
-        assert created[0][2] == tmp_path / "logs"
-        assert created[0][4].calls == [adapters, adapters]
-        if owner is engine.Wardrive:
-            assert created[0][3]["active"] is mode.owns_log
+    assert len(created) == 1 and created[0][0] == "shared"
+    assert created[0][1]["wifi_channel_priority"] == policy
+    assert created[0][2] == tmp_path / "logs"
+    assert created[0][4].calls == [adapters, adapters]
+    if owner is engine.Wardrive:
+        assert created[0][3]["active"] is mode.owns_log
 
 
 def test_lora_only_never_starts_wifi_coordination(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("LoRa-only mode must not allocate USB Wi-Fi")
 
-    monkeypatch.setattr(engine.coordinated_scan, "Coordinated", forbidden)
+    monkeypatch.setattr(engine.shared_scan, "Shared", forbidden)
     mode = SimpleNamespace(cfg={"wifi_channel_priority": "coordinated"}, lora_only=True,
                            _popular_channels=None, logs=tmp_path, owns_log=lambda _: False)
     adapters = []
@@ -64,7 +66,7 @@ def test_stopped_engine_cannot_create_policy_or_reservation(owner, tmp_path, mon
     def forbidden(*args, **kwargs):
         pytest.fail("No policy or reservation can be created after Stop")
 
-    monkeypatch.setattr(engine.coordinated_scan, "Coordinated", forbidden)
+    monkeypatch.setattr(engine.shared_scan, "Shared", forbidden)
     monkeypatch.setattr(engine.selected_scan, "Selections", forbidden)
     mode = SimpleNamespace(cfg={"wifi_channel_priority": "coordinated"}, lora_only=False,
                            _stop=threading.Event(), _scan_policy_lock=threading.Lock(),

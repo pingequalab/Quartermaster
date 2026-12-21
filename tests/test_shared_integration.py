@@ -1,4 +1,4 @@
-"""Optional shared work belongs to one activity and its existing radio guards."""
+"""Every visit schedule shares one activity's allocation and existing radio guards."""
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -10,7 +10,8 @@ from quartermaster.modes import engine, recon_engine
 
 
 @pytest.mark.parametrize("owner", [engine.Wardrive, recon_engine.Recon])
-def test_shared_policy_receives_activity_and_reuses_one_instance(owner, tmp_path, monkeypatch):
+@pytest.mark.parametrize("policy", ["auto", "popular", "coordinated", "shared"])
+def test_shared_policy_receives_activity_and_reuses_one_instance(owner, policy, tmp_path, monkeypatch):
     created = []
 
     class Shared:
@@ -24,7 +25,7 @@ def test_shared_policy_receives_activity_and_reuses_one_instance(owner, tmp_path
             return rows
 
     monkeypatch.setattr(engine.shared_scan, "Shared", Shared)
-    cfg = dict(wifi_channel_priority="shared", deep_scan=False, radio_assignments={},
+    cfg = dict(wifi_channel_priority=policy, deep_scan=False, radio_assignments={},
                wifi_bands="all", scout_scan_band="5", gps_source="auto", ble_source="auto")
     before = deepcopy(cfg)
     states = {}
@@ -57,25 +58,15 @@ def test_shared_policy_receives_activity_and_reuses_one_instance(owner, tmp_path
 
 
 @pytest.mark.parametrize("owner", [engine.Wardrive, recon_engine.Recon])
-def test_auto_never_constructs_shared_or_reads_nodes(owner, monkeypatch):
-    def forbidden(*args, **kwargs):
-        pytest.fail("Ordinary Auto must not enter the shared planner")
-
-    monkeypatch.setattr(engine.shared_scan, "Shared", forbidden)
-    mode = SimpleNamespace(cfg={"wifi_channel_priority": "auto"}, lora_only=False)
-    adapters = [dict(interface="wlan1", external=True)]
-    assert owner._priority_roles(mode, adapters) is adapters
-
-
-@pytest.mark.parametrize("owner", [engine.Wardrive, recon_engine.Recon])
-def test_shared_cannot_be_created_after_stop(owner, tmp_path, monkeypatch):
+@pytest.mark.parametrize("policy", ["auto", "popular", "coordinated", "shared"])
+def test_shared_cannot_be_created_after_stop(owner, policy, tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("Stopped activities cannot create channel ownership")
 
     monkeypatch.setattr(engine.shared_scan, "Shared", forbidden)
     stop = threading.Event()
     stop.set()
-    mode = SimpleNamespace(cfg={"wifi_channel_priority": "shared"}, lora_only=False,
+    mode = SimpleNamespace(cfg={"wifi_channel_priority": policy}, lora_only=False,
                            _stop=stop, _scan_policy_lock=threading.Lock(), _popular_channels=None)
     assert owner._priority_roles(mode, []) == []
 

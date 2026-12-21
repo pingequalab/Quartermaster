@@ -8,6 +8,7 @@
 #include "esp_efuse_table.h"
 #include "esp_flash.h"
 #include "esp_mac.h"
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -27,6 +28,7 @@
 
 #include "chip.h"
 #include "identity.h"
+#include "coordination.h"
 #include "node.h"
 #include "profile.h"
 
@@ -47,6 +49,7 @@ static bool button_on;
 static wire_button_t button;
 static unsigned flash_mb, psram_mb;
 static const char *board = CHIP_NAME;
+static coord_t coordination;
 
 uint32_t node_ms(void)
 {
@@ -57,6 +60,61 @@ void node_plan(proto_plan_t *out)
 {
     portENTER_CRITICAL(&node.lock);
     *out = node.plan;
+    portEXIT_CRITICAL(&node.lock);
+}
+
+void node_scan_plan(proto_plan_t *out, uint32_t *generation, uint32_t *plan_generation)
+{
+    portENTER_CRITICAL(&node.lock);
+    *out = node.plan;
+    *generation = node.gen;
+    *plan_generation = node.plan_gen;
+    portEXIT_CRITICAL(&node.lock);
+}
+
+bool node_wifi_allowed(void)
+{
+    portENTER_CRITICAL(&node.lock);
+    bool allowed = node.role != ROLE_AIR || coord_wifi_allowed(&coordination, node_ms());
+    portEXIT_CRITICAL(&node.lock);
+    return allowed;
+}
+
+int node_coord_line(char *out, size_t cap, const char *token)
+{
+    coord_t state;
+    proto_plan_t plan;
+    unsigned role;
+    bool running, idle;
+    portENTER_CRITICAL(&node.lock);
+    state = coordination;
+    plan = node.plan;
+    role = node.role;
+    running = node.running;
+    /* An in-flight batch of this exact generation already owns the current
+     * plan. Only an older batch prevents a new plan's receipt. */
+    idle = !node.wifi_active || node.wifi_generation == node.gen;
+    portEXIT_CRITICAL(&node.lock);
+    return coord_line(out, cap, &state, token, &plan, role, running, idle, node_ms());
+}
+
+bool node_scan_begin(uint32_t generation)
+{
+    portENTER_CRITICAL(&node.lock);
+    bool allowed = !node.wifi_active && node.running && node.gen == generation &&
+                   (node.role != ROLE_AIR || coord_wifi_allowed(&coordination, node_ms()));
+    if (allowed) {
+        node.wifi_active = true;
+        node.wifi_generation = generation;
+    }
+    portEXIT_CRITICAL(&node.lock);
+    return allowed;
+}
+
+void node_scan_end(void)
+{
+    portENTER_CRITICAL(&node.lock);
+    node.wifi_active = false;
     portEXIT_CRITICAL(&node.lock);
 }
 
@@ -75,9 +133,9 @@ void node_hello(proto_hello_t *h)
     h->flash_mb = flash_mb;
     h->psram_mb = psram_mb;
     h->board = board;
-    h->caps = node.no_ble ? CHIP_CAPS "+espnow" : CHIP_CAPS "+ble+espnow";
+    h->caps = node.no_ble ? CHIP_CAPS "+espnow+coord1" : CHIP_CAPS "+ble+espnow+coord1";
 #if NODE_SCOUT_GPIO_FLOW
-    h->caps = node.no_ble ? CHIP_CAPS "+espnow+gpio-flow2" : CHIP_CAPS "+ble+espnow+gpio-flow2";
+    h->caps = node.no_ble ? CHIP_CAPS "+espnow+gpio-flow2+coord1" : CHIP_CAPS "+ble+espnow+gpio-flow2+coord1";
 #endif
     memcpy(h->country, p.country, 3);
     h->plan = p.version;
@@ -323,6 +381,12 @@ static void command(proto_cmd_t *c, bool remote)
         if (node.role == ROLE_HUB) {
             err = "hub";
         } else if (!(err = proto_plan(c, &p))) {
+#if !CONFIG_IDF_TARGET_ESP32C5
+            if (p.ch5 != 1) {
+                uplink_ack(c->name, false, "band");
+                return;
+            }
+#endif
             set_plan(&p);
             have_plan = true;
             save_country(p.country);
@@ -331,6 +395,18 @@ static void command(proto_cmd_t *c, bool remote)
             }
             snprintf(detail, sizeof(detail), "%lu", (unsigned long)p.version);
         }
+    } else if (strcmp(c->name, "COORD") == 0) {
+        char token[17];
+        portENTER_CRITICAL(&node.lock);
+        err = coord_request(&coordination, c, node_ms(), node.plan.version, node.role == ROLE_AIR, token);
+        portEXIT_CRITICAL(&node.lock);
+        if (token[0]) {
+            uplink_coord(token);
+        }
+        if (!err) {
+            scan_wake();
+        }
+        return; /* @Q is the correlated result; no uncorrelated observation ACK. */
     } else if (strcmp(c->name, "START") == 0) {
         start();
     } else if (strcmp(c->name, "STOP") == 0) {
@@ -499,6 +575,7 @@ static const char *crash_name(esp_reset_reason_t r)
 
 void app_main(void)
 {
+    coord_init(&coordination, esp_random());
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();

@@ -21,7 +21,7 @@ from quartermaster.logbook.timed_position import LATEST, OLDEST, TimedPositions,
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.lora import mesh, sx1262
-from quartermaster.radio import autoconnect, coordinated_scan, deepscan, managed_scan, selected_scan, shared_scan
+from quartermaster.radio import autoconnect, deepscan, managed_scan, selected_scan, shared_scan
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
 from quartermaster.system import faults, hardware, ownership, performance, powerguard, radio_choices
@@ -1106,20 +1106,15 @@ class Wardrive:
             return result
 
     def _priority_roles(self, adapters):
-        policy = self.cfg.get("wifi_channel_priority", "auto")
-        if self.lora_only or policy not in ("popular", "coordinated", "shared"):
+        if self.lora_only:
             return adapters
         with self._scan_policy_lock:
             if self._stop.is_set():
                 return []
             if self._popular_channels is None:
-                if policy == "shared":
-                    self._popular_channels = shared_scan.Shared(self.cfg, self.logs, active=self.owns_log,
-                        held=lambda iface: self._usb_connection_status().get(iface) in ("held", "already-blocked"),
-                        nodes=self.nodes, owner=self, stopping=self._stop.is_set)
-                else:
-                    factory = coordinated_scan.Coordinated if policy == "coordinated" else selected_scan.Popular
-                    self._popular_channels = factory(self.cfg, self.logs, active=self.owns_log)
+                self._popular_channels = shared_scan.Shared(self.cfg, self.logs, active=self.owns_log,
+                    held=lambda iface: self._usb_connection_status().get(iface) in ("held", "already-blocked"),
+                    nodes=self.nodes, owner=self, stopping=self._stop.is_set)
             return self._popular_channels.attach(adapters)
 
     def _close_scan_policies(self):
@@ -1141,11 +1136,7 @@ class Wardrive:
         return priority.status if priority is not None else {"state": "off"}
 
     def _automatic_roles(self, adapters):
-        """Auto retains each adapter's ordinary supported-band scan path.
-
-        Existing ownership recovery remains independent, so a lease left by an
-        earlier build is restored before the affected adapter resumes scanning.
-        """
+        """Coordination has already assigned work before legacy lease restoration."""
         return adapters
 
     def _sync_usb_connections(self, adapters):

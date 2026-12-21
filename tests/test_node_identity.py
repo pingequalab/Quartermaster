@@ -193,6 +193,7 @@ static void air_line(const char *line, int length) { ++radio_emitted; record(lin
 static uint32_t node_ms(void) { return 0; }
 static void node_hello(proto_hello_t *h) { *h = hello; }
 static void node_status(proto_status_t *s) { memset(s, 0, sizeof(*s)); }
+static int node_coord_line(char *out, size_t cap, const char *token) {return -1;}
 '''
     uplink = (MAIN / "uplink.c").read_text()
     record_start = uplink.index("typedef struct {")

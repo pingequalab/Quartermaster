@@ -38,7 +38,7 @@ NODE_RETRY_SECONDS = 10.0
 BRIDGE_SECONDS = 15.0
 PROTOCOL = "1"
 SEQUENCED = ("W", "B", "S", "A", "L", "C", "N", "J")
-REMOTE = ("HELLO", "PLAN", "IDENT", "LED", "REBOOT")
+REMOTE = ("HELLO", "PLAN", "IDENT", "LED", "REBOOT", "COORD")
 PLAN_FIELDS = ("args", "version", "country", "bitmap", "time", "ble")
 _EVIDENCE_CURRENT = object()
 HUB_CHANNEL = "6"
@@ -335,6 +335,12 @@ class NodeLink:
     def send(self, name, *args):
         """Queue a command. The reading thread writes it, so a slow port never holds up the caller."""
         if not self.closed:
+            coordination = name == "COORD" or name == "TO" and len(args) >= 2 and args[1] == "COORD"
+            if coordination and sum(item.startswith(b"#COORD,") or b",COORD," in item
+                                    for item in tuple(self._outbox)) >= 8:
+                # A stalled writer must not accumulate lease requests. A
+                # skipped revocation is still bounded by the leaf deadline.
+                return False
             line = command(name, *args)
             accepts = getattr(self.port, "accepts", None)
             if accepts is not None and not accepts(line):
@@ -523,6 +529,15 @@ class NodeLink:
         kind = fields[0]
         evidence_generation = getattr(self.listener, "recording_generation", None) \
             if self._input_generation is _EVIDENCE_CURRENT else self._input_generation
+        if kind == "Q":
+            # Correlated control receipts must not disturb observation order:
+            # a delayed Wi-Fi record is not a restarted leaf.
+            self._identity_next = None
+            if self.listener is not None:
+                with self.listener.lock:
+                    self.listener._wireless_coord.received(self, fields, now, evidence_generation)
+                    self.listener._wireless_coord.tick()
+            return
         if kind in ("W", "B") and evidence_generation != getattr(self.listener, "recording_generation", None):
             # A native line may begin in one read and finish after Stop/start.
             # Its age field cannot repair that recording boundary: admission
@@ -796,10 +811,13 @@ class NodeManager:
         self._scout_recovery = ScoutRecovery(self)
         from quartermaster.nodes.shared_channels import SharedChannels
         self._shared_channels = SharedChannels(self)
+        from quartermaster.nodes.coordination import WirelessCoordination
+        self._wireless_coord = WirelessCoordination(self)
 
     def channel_participants(self, owner):
         """Cached accepted native-node plan receipts, never RF-completion claims."""
         with self.lock:
+            self._wireless_coord.tick()
             return self._shared_channels.snapshot(owner)
 
     def channel_independent_count(self, owner):
@@ -1055,6 +1073,8 @@ class NodeManager:
 
     def scan(self):
         """One look at the USB serial ports: ask each new one that may be a node whether it is."""
+        with self.lock:
+            self._wireless_coord.tick()
         present = self._present()
         top = self._top()
         if top is not None:
@@ -1195,6 +1215,8 @@ class NodeManager:
         for dragon in dragons:
             if not dragon.pump():
                 dragon.stop()
+        with self.lock:
+            self._wireless_coord.tick()
 
     def _entry(self, node_id):
         return next((entry for entry in self.configured if entry["id"] == node_id), None)
@@ -1346,6 +1368,7 @@ class NodeManager:
                 self.started.add(node_id)
             self.nudged[node_id] = now
         self._run_hub(True)
+        self._wireless_coord.tick()
 
     def greeting(self, link, hello, identity):
         """Serialize identity changes with settings saves. A replaced USB board needs a fresh probe."""
@@ -1372,6 +1395,7 @@ class NodeManager:
     def heard(self, link, plan_version, state):
         """A node said which plan it scans with and whether it runs: bring it back in line when it is not."""
         with self.lock:
+            self._wireless_coord.tick()
             node_id, now = link.node_id, self.clock()
             if link is self.hub_link:
                 self._hub_heard(link, state, now)
@@ -1412,6 +1436,7 @@ class NodeManager:
     def restarted(self, link):
         """The node counts its lines from 0 again. A hub has then lost its role and is made a hub again."""
         with self.lock:
+            self._wireless_coord.invalidate(link)
             link._control_evidence.clear()
             link._status_evidence = None
             if link is self.hub_link:
@@ -1629,6 +1654,7 @@ class NodeManager:
         only on the bands kept (None: all)."""
         with self._callback_gate, self.lock:
             self._scout_recovery.new_activity()
+            self._wireless_coord.reset(revoke=True)
             self.recording_generation += 1
             self._recording_started = self.clock()
             self.owner, self.sinks, self.ble = owner, (wifi_sink, ble_sink), bool(ble)
@@ -1641,6 +1667,7 @@ class NodeManager:
         with self._callback_gate, self.lock:
             if self.owner is not owner:
                 return
+            self._wireless_coord.reset(revoke=True)
             self._scout_recovery.cancel()
             self.recording_generation += 1
             self._recording_started = None
@@ -1676,8 +1703,11 @@ class NodeManager:
         if not hello:
             return ()
         caps = set(hello["capabilities"])
+        caps.discard("wifi6")  # None of the supported native ESP32 targets supports 6 GHz.
         band = (self._entry(node_id) or {}).get("wifi_band", "auto")
-        if chip_of(hello.get("board")) != "c5" or band == "2.4":
+        # chip_of() intentionally has a legacy LED/default fallback. Radio
+        # eligibility must never infer C5 from an unknown display name.
+        if hello.get("board") not in ("c5", "c5-8mb", "stamp-c5", "scout-c5") or band == "2.4":
             caps.discard("wifi5")
         if band == "5":
             caps.discard("wifi24")

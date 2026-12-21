@@ -31,7 +31,7 @@ MAX_ENCODED = MAX_OPAQUE + 1
 MAX_QUEUE = 16
 ZERO = bytes(PAYLOAD_BYTES)
 REQUEST_ZERO = bytes(COMMAND_BYTES)
-ALLOWED_COMMANDS = frozenset((b"HELLO", b"PLAN", b"START", b"STOP", b"HUB", b"USB", b"PAIR", b"ADMIT", b"FORGET", b"TO"))
+ALLOWED_COMMANDS = frozenset((b"HELLO", b"PLAN", b"START", b"STOP", b"HUB", b"USB", b"PAIR", b"ADMIT", b"FORGET", b"TO", b"COORD"))
 
 
 class Kind(IntEnum):
@@ -388,7 +388,13 @@ def validate_command(line):
     require(parts[0] in ALLOWED_COMMANDS, "Command is outside the offline scan-control scope")
     if parts[0] == b"TO":
         require(len(parts) >= 3 and re.fullmatch(rb"[0-9a-fA-F]{12}", parts[1]) is not None and
-                parts[2] in (b"HELLO", b"PLAN"), "Remote command is outside the offline scan-control scope")
+                parts[2] in (b"HELLO", b"PLAN", b"COORD"), "Remote command is outside the offline scan-control scope")
+    scoped = parts[2:] if parts[0] == b"TO" else parts
+    if scoped[0] == b"COORD":
+        require(len(scoped) == 6 and re.fullmatch(rb"[0-9a-fA-F]{16}", scoped[1]) is not None and
+                all(re.fullmatch(rb"[0-9a-fA-F]{8}", value) is not None for value in scoped[2:4]) and
+                all(re.fullmatch(rb"[0-9]{1,10}", value) is not None and int(value) <= 0xffffffff
+                    for value in scoped[4:]), "Invalid wireless coordination command")
     check = 0
     for value in body:
         check ^= value

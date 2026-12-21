@@ -94,7 +94,7 @@ def native_fields(line):
         kind = fields[2][1:]
     else:
         kind = fields[0]
-    insist(kind in (b"I", b"H", b"W", b"B", b"S", b"A", b"L", b"C", b"N", b"J"),
+    insist(kind in (b"I", b"H", b"W", b"B", b"S", b"A", b"L", b"C", b"N", b"J", b"Q"),
            "Unknown native record kind")
     return fields, kind, offset, source
 

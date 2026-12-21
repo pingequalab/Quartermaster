@@ -17,7 +17,7 @@ def priority_rows(found):
     priority = performance.channel_priority_snapshot(found)
     if priority is None:
         return []
-    from quartermaster.ui.channel_priority import full_age, phase_words, recovery_reason
+    from quartermaster.ui.channel_priority import full_age, mode_words, phase_words, recovery_reason
     rows = [("", ui_message("Channel priority"), GOLD),
             (ui_message("Status"), phase_words(priority)),
             (ui_message("Learned channels"), str(priority.get("history_channels", 0))),
@@ -27,7 +27,7 @@ def priority_rows(found):
             (ui_message("Priority sweeps"), str(priority.get("priority_sweeps", 0)))]
     if priority.get("policy") == "shared":
         rows = [("", ui_message("Channel priority"), GOLD),
-                (ui_message("Mode"), ui_message("Share channels")),
+                (ui_message("Mode"), mode_words(priority["visit_mode"]) if "visit_mode" in priority else ui_message("Share channels")),
                 (ui_message("Status"), phase_words(priority))]
         reason = recovery_reason(priority)
         if reason:
@@ -35,6 +35,10 @@ def priority_rows(found):
         if "recovery_attempts" in priority:
             rows.append((ui_message("Retries"), "%d / %d" %
                          (priority["recovery_attempts"], priority["recovery_max_attempts"])))
+        for key, label in (("priority_usb_participant_count", ui_message("USB revisits")),
+                           ("full_usb_participant_count", ui_message("USB full shares"))):
+            if key in priority:
+                rows.append((label, str(priority[key])))
         for key, label in (("participant_count", ui_message("Shared radios")),
                            ("fixed_participant_count", ui_message("Internal radios")),
                            ("independent_participant_count", ui_message("Independent radios")),
@@ -50,7 +54,8 @@ def priority_rows(found):
         rows.insert(1, (ui_message("Mode"), ui_message("Full + popular (2 USB)")))
         rows.append((ui_message("Full USB scan age"), full_age({"full_age_seconds": priority.get("anchor_age_seconds")})))
     if "failure_phase" in priority:
-        template = "Auto restored: %s / %s" if priority.get("ordinary_restored") else "Failure: %s / %s"
+        template = ("Independent scans restored: %s / %s" if priority.get("policy") == "shared" else
+                    "Auto restored: %s / %s") if priority.get("ordinary_restored") else "Failure: %s / %s"
         rows.append(("", ui_message(template) % (priority["failure_phase"], priority["failure_category"]), AMBER))
     return rows
 

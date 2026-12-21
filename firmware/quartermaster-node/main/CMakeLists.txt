@@ -1,4 +1,4 @@
-set(node_sources "main.c" "uplink.c" "scan.c" "ble.c" "led.c" "proto.c" "seen.c" "wire.c" "radio.c" "hub.c" "air.c" "enow.c" "identity.c")
+set(node_sources "main.c" "uplink.c" "scan.c" "ble.c" "led.c" "proto.c" "seen.c" "wire.c" "radio.c" "hub.c" "air.c" "enow.c" "identity.c" "coordination.c")
 if(CONFIG_QM_SCOUT_GPIO_POLL_BENCH)
     list(APPEND node_sources "scout_gpio_uart.c")
     if(NOT CONFIG_QM_SCOUT_GPIO_FLOW)

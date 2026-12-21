@@ -1,4 +1,8 @@
-"""Explicit band choices use separate owned scan sessions; Auto is unchanged."""
+"""Owned selected-band sessions and retained independent fallback controllers.
+
+The current Shared coordinator reuses Selection within its common allocation.
+The legacy Popular controller remains separate from that active visit scheduler.
+"""
 
 import re
 import threading

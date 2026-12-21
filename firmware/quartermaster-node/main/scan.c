@@ -25,6 +25,7 @@ static bool scan_timing_ambiguous;
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (id == WIFI_EVENT_SCAN_DONE) {
+        node_scan_end();
         xSemaphoreGive(done);
     }
 }
@@ -85,7 +86,7 @@ static void results(uint32_t t, uint32_t gen
 
 static void part(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, uint32_t gen)
 {
-    if (!c2 && !c5) {
+    if ((!c2 && !c5) || !node_wifi_allowed()) {
         return;
     }
     wifi_scan_config_t cfg;
@@ -98,15 +99,34 @@ static void part(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, 
     cfg.channel_bitmap.ghz_2_channels = c2 ? c2 : 1;
     cfg.channel_bitmap.ghz_5_channels = c5 ? c5 : 1;
     xSemaphoreTake(done, 0);
+    if (!node_scan_begin(gen)) {
+        return;
+    }
     uint32_t t0 = node_ms();
     esp_err_t err = esp_wifi_scan_start(&cfg, false);
     if (err != ESP_OK) {
+        node_scan_end();
         uplink_log("scan failed: %s", esp_err_to_name(err));
         vTaskDelay(pdMS_TO_TICKS(1000));
         return;
     }
     uint32_t limit = proto_scan_ms(c2, c5, passive ? p->passive : p->active_max);
-    if (!xSemaphoreTake(done, pdMS_TO_TICKS(limit))) {
+    bool finished = false;
+    if (node.role == ROLE_AIR) {
+        /* A host disappearing cannot leave a leaf scanning indefinitely.
+         * Bound the lease-expiry response without stopping BLE/contact. */
+        while (node_ms() - t0 < limit && node.running && node.gen == gen && node_wifi_allowed()) {
+            if (xSemaphoreTake(done, pdMS_TO_TICKS(50))) {
+                finished = true;
+                break;
+            }
+        }
+    } else {
+        finished = xSemaphoreTake(done, pdMS_TO_TICKS(limit));
+    }
+    if (!finished) {
+        bool retired = node.role == ROLE_AIR && (!node.running || node.gen != gen || !node_wifi_allowed());
+        if (!retired) {
         uplink_log("scan timed out");
 #if NODE_SCOUT_GPIO_FLOW
         if (!scan_timing_ambiguous) {
@@ -114,8 +134,12 @@ static void part(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, 
         }
         scan_timing_ambiguous = true;
 #endif
-        esp_wifi_scan_stop();
-        xSemaphoreTake(done, pdMS_TO_TICKS(1000));
+        }
+        esp_err_t stopped = esp_wifi_scan_stop();
+        bool completed = xSemaphoreTake(done, pdMS_TO_TICKS(1000));
+        if (stopped == ESP_OK || completed) {
+            node_scan_end();
+        }
     }
     uint32_t t1 = node_ms();
     results(t0 + (t1 - t0) / 2, gen
@@ -128,7 +152,7 @@ static void part(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, 
 static void chunks(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, uint32_t gen)
 {
     unsigned n = wire_chunk_size(passive ? p->passive : p->active_max);
-    while ((c2 || c5) && node.running && node.role == ROLE_AIR) {
+    while ((c2 || c5) && node.running && node.role == ROLE_AIR && node.gen == gen && node_wifi_allowed()) {
         uint16_t o2;
         uint32_t o5;
         wire_chunk(&c2, &c5, n, &o2, &o5);
@@ -170,20 +194,25 @@ static void scan_task(void *arg)
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
             continue;
         }
-        node_plan(&p);
-        if (plan_gen != node.plan_gen || strcmp(country, p.country)) {
-            plan_gen = node.plan_gen;
+        uint32_t captured_gen, captured_plan_gen;
+        node_scan_plan(&p, &captured_gen, &captured_plan_gen);
+        if (plan_gen != captured_plan_gen || strcmp(country, p.country)) {
+            plan_gen = captured_plan_gen;
             memcpy(country, p.country, 3);
             apply_country(country);
         }
-        if (gen != node.gen) {
-            gen = node.gen;
+        if (gen != captured_gen) {
+            gen = captured_gen;
             seen_clear(&seen);
             node.networks = 0;
         }
         uint16_t a2, p2;
         uint32_t a5, p5;
         proto_split(&p, &a2, &a5, &p2, &p5);
+        if (!node_wifi_allowed()) {
+            a2 = p2 = 0;
+            a5 = p5 = 0;
+        }
 #if !SOC_WIFI_SUPPORT_5G
         a5 = p5 = 0;
 #endif
@@ -211,7 +240,7 @@ static void scan_task(void *arg)
                 air_handover();
             }
         }
-        if (node.running) {
+        if (node.running && node_wifi_allowed()) {
             node.last_sweep = node_ms() - start;
             node.sweeps++;
             if (!air) {

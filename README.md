@@ -45,7 +45,7 @@ Plug in your radios and a GPS, press one key, and drive. Quartermaster finds you
 
 ## Which Quartermaster do I need?
 
-This page is for Quartermaster 1.5.12~rc3. This **local test preview** adds bounded recovery of optional shared channel assignments after temporary handoff failures, with visible reasons and retry progress. Sharing respects supported bands, redistributes work after hardware changes and prefers USB radios for learned popular channels. It also includes automatic recovery of verified Scout connections and saved upload batches that continue after one Upload press. Auto scanning and USB Monitor Off remain the defaults. The stable downloads below remain on 1.5.11. Interface language packs and native HackRF reception remain optional previews; English and the default receiver path remain unchanged.
+This page is for Quartermaster 1.5.12~rc4. This **local test preview** uses common shared channel assignments in all three Channel priority modes, with bounded recovery, visible reasons and retry progress. Auto scans full assigned shares; the two popular modes change revisits within those shares. Sharing respects supported bands, redistributes work after hardware changes and prefers USB radios for learned popular channels. Native wireless leaves can join the allocation with matching `coord1` hub/leaf firmware and fresh receipts; older nodes remain independent and are not automatically flashed. Physical acceptance of that new cluster path is still required. The preview also includes automatic recovery of verified Scout connections and saved upload batches that continue after one Upload press. Auto scanning and USB Monitor Off remain the defaults. The stable downloads below remain on 1.5.11. Interface language packs and native HackRF reception remain optional previews; English and the default receiver path remain unchanged.
 
 Version 1.5.9 restores automatic Wi-Fi band scanning and removes per-adapter band selection.
 USB monitor mode stays Off by default, and upgrades preserve saved settings.
@@ -150,7 +150,7 @@ New to Quartermaster? The [user guide](docs/guide/README.md) explains everything
 - [Languages](docs/guide/languages.md): separate regional packs, English fallback and translation review.
 - [Wi-Fi adapters](docs/guide/wifi-adapters.md) · [Power and USB hubs](docs/guide/power.md) · [Getting the most networks](docs/guide/more-networks.md) · [Deep scan](docs/guide/deep-scan.md)
 - [Drive performance and diagnostics](docs/guide/performance.md): drive measurements, monitor controls and support export.
-- [Channel priority experiment](docs/guide/channel-priority.md): optional learned-channel revisits, full sweeps and coverage limits.
+- [Channel priority and radio coordination](docs/guide/channel-priority.md): shared assignments, visit modes and coverage limits.
 - [Recording durability and recovery](docs/guide/recording-recovery.md): recording protections, interrupted logs and responsive log details.
 - [Top-port USB expansion board](docs/guide/top-port-usb.md) · [CardConverter V2 integration work](docs/guide/cardconverter-v2.md) · [BabelFin comparison and bench checks](docs/guide/babelfin.md)
 - [PALPack USB scanner and GPIO GPS](docs/guide/palpack.md): opt-in CardputerZero development profile.
@@ -721,6 +721,14 @@ A wireless node that cannot reach the hub reaches it through other wireless node
 
 The hub also takes nodes of JustCallMeKoko's [ESP32 Dual Band Wardriver](https://github.com/justcallmekoko/ESP32DualBandWardriver), in node mode with encryption off, and Hamspiced's [Piglet](https://github.com/Hamspiced/piglet) mesh nodes. They show up while pairing is open, named **C5 Wardriver** or **Piglet**, and are added like any wireless node. Quartermaster gives each one a range of channels to scan. They keep their own lights and settings, they do not relay, and they count towards the 17 wireless nodes. The hub needs node firmware 1.2.0 or newer for them. Like every wireless node, they talk to the hub on 2.4 GHz channel 6.
 
+The local RC4 candidate additionally coordinates eligible USB Wi-Fi adapters with supported native
+wireless leaves when both the hub and leaves advertise `coord1`. It requires fresh correlated plan
+receipts, respects saved leaf bands and Bluetooth choices, and does not count a hub as a scanner.
+Older and third-party nodes keep their existing independent paths and may overlap shared USB work.
+This requires matching candidate firmware and is not enabled on an older board by installing the host
+package alone. See [Channel priority](docs/guide/channel-priority.md) and the
+[native wireless receipt contract](firmware/PROTOCOL.md#native-wireless-coordination-coord1) for limits.
+
 ### Flashing a node
 
 The CardputerZero-only experimental [Scout Cap profiles](docs/Scout-Cap.md) include separate USB and GPIO
@@ -979,7 +987,7 @@ Your nodes, flashing a node and the two node modes are not in Settings. They are
 | | Radio assignments | Choose Wi-Fi bands per adapter or select a Bluetooth controller | Auto for every radio |
 | | Wi-Fi bands kept | All, 2.4 GHz, 5 GHz, 6 GHz, 5 + 6 GHz | All |
 | | Pause between sweeps | None, 1 s, 3 s, 10 s | None |
-| | Channel priority | Auto, Popular + full sweeps (experimental) | Auto |
+| | Channel priority | Auto, Popular + full sweeps, Full + popular (2 USB) | Auto |
 | | Power guard | On, Off | On |
 | | USB hub power | Auto, Hub has power | Auto |
 | | Weakest signal kept | Everything, -90, -85, -80, -70 dBm | Everything |

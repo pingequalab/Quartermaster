@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.12~rc4
+
+- **One channel coordinator for every normal scan schedule.** Auto, Popular + full sweeps and Full + popular (2 USB) divide enabled frequencies between eligible radios in Wardrive and Recon. Physical capabilities, regulatory limits and saved band restrictions remain hard boundaries. The older Share channels selection migrates to Auto without changing unrelated preferences. Monitor, Direct scans and Radio tuning retain their existing owners and are identified as independent scanning.
+- Keep full-share completion separate from popular-subset completion. Preferred visits cannot renew full coverage, change its measured cost or qualify a new handoff. Full sweeps cover each radio's assigned share; brief overlap during preparation and reassignment preserves coverage until replacement work is confirmed. Missing coverage, pending cleanup and exhausted recovery remain visible.
+- Retain fresh cached Wi-Fi observations from supported, user-enabled bands during narrower assigned or popular visits. A visit's request limits no longer discard otherwise eligible observations. Existing age and recording boundaries remain in force, and returned observations cannot establish coverage of unrequested channels.
+- **Capability checks for ESP32 nodes.** Only recognized supported C5 boards can receive 5 GHz assignments, and no supported ESP32 node receives 6 GHz. Unknown board names do not inherit C5 capability. Node Wi-Fi band choices further restrict the assignment; GPS and Bluetooth remain separate.
+- Add native wireless assignment confirmation with an explicit firmware capability, correlated leaf responses and bounded Wi-Fi leases. A hub accepting a queued command does not qualify its remote node. Older and unsupported wireless firmware retains independent operation. Wireless coordination requires compatible hub and leaf firmware and remains subject to physical acceptance.
+- Keep the new coordination firmware in separate, explicitly versioned candidate artifacts. Preserve the bundled Scout firmware and its strict reference-reproduction check. The application accepts the existing Scout GPIO image and the explicit coordination candidate while pinning each connection to its verified image.
+- Show the visit schedule separately from shared coverage in Hardware and saved performance reports. Preserve the meaning of historical reports and retain the exact USB power details when scrolling the Hardware list.
+
+This is a local test candidate. Software and firmware build checks do not establish RF performance, uninterrupted GPS reception or long-duration hardware reliability.
+
 ## 1.5.12~rc3
 
 - **Return to shared scans after a temporary handoff failure.** The optional Share channels policy can qualify a new plan during the same activity after confirmed ownership cleanup, fresh ordinary node evidence and a stable receiver inventory. Retries use bounded backoff and retain each radio's failure history. Unsupported bands remain visibly uncovered. Invalid plans, uncertain ownership and exhausted recovery budgets do not silently restart the controller.

@@ -79,6 +79,17 @@ def screen_text(app, drawn):
     return "\n".join(drawn)
 
 
+def focus_hardware_card(app, drawn, matches):
+    """Reach a card through real keys and inspect the resulting visible viewport."""
+    assert isinstance(app.screen, screens.Hardware)
+    index = next(i for i, card in enumerate(app.screen.cards(app)) if matches(card))
+    difference = index - app.screen.top
+    press(app, *["DOWN" if difference > 0 else "UP"] * abs(difference))
+    assert app.screen.top == index
+    assert app.screen.offset <= index < app.screen.offset + app.screen.VISIBLE
+    return screen_text(app, drawn)
+
+
 def placed(app, monkeypatch):
     """What the screen draws now: each text with the height it is drawn at and its color."""
     found, put = {}, gfx.Canvas.put
@@ -708,9 +719,10 @@ def test_wardrive_without_gps_says_why_nothing_is_logged(tmp_path, drawn):
     assert "Start again once the GPS has a fix." in text and "No fix" in text and kicked == [True]
     press(app, "ESC", "H")
     text = screen_text(app, drawn)
-    assert "On USB but not starting" in text and "CP210x USB GPS found" in text and "wlan1" in text
-    press(app, "DOWN", "DOWN", "DOWN")
-    assert "wlan0" in screen_text(app, drawn) and app.screen.top == 3
+    assert "On USB but not starting" in text and "wlan1" in text
+    assert "CP210x USB GPS found" in focus_hardware_card(app, drawn, lambda card: card["tag"] == "GPS")
+    text = focus_hardware_card(app, drawn, lambda card: card.get("radio", {}).get("interface") == "wlan0")
+    assert "wlan0" in text and app.screen.top == 3
     assert app.screen.cards(app)[app.screen.top]["radio"]["interface"] == "wlan0"
     press(app, "ENTER")
     assert isinstance(app.screen, screens.Picker)
@@ -1825,8 +1837,8 @@ def test_the_hardware_and_wardrive_screens_show_the_nodes(tmp_path, drawn, ports
     press(app, "ESC", "W")
     rig.settle(5)
     assert "3 radios + 1 node" in screen_text(app, drawn)
-    press(app, "ESC", "H", "DOWN", "DOWN", "DOWN")
-    text = screen_text(app, drawn)
+    press(app, "ESC", "H")
+    text = focus_hardware_card(app, drawn, lambda card: card["tag"] == "NODE" and card["title"].startswith("N0  "))
     assert "ch 1 2 3 4" in text and "2 sweeps" in text
 
 
@@ -2781,9 +2793,9 @@ def test_aircraft_turned_off_by_hand_stays_off_after_a_restart(tmp_path):
     assert config.load(tmp_path / "config.json")["adsb"] is False
 
 
-def hardware_text(app, drawn):
+def hardware_text(app, drawn, tag=None):
     app.open("Hardware")
-    return screen_text(app, drawn)
+    return focus_hardware_card(app, drawn, lambda card: card["tag"] == tag) if tag else screen_text(app, drawn)
 
 
 def card_titles(app, monkeypatch):
@@ -2856,22 +2868,22 @@ def test_the_hardware_screen_says_how_the_aircraft_radio_is(tmp_path, drawn):
     from tests.fakes import SkyHardware
     title = "Radio for aircraft (RTL-SDR)"
     assert title not in hardware_text(sky_app(tmp_path / "a", hw=SkyHardware(sdr=False)), drawn)
-    assert "Off in Settings" in hardware_text(sky_app(tmp_path / "b", adsb=False), drawn)
+    assert "Off in Settings" in hardware_text(sky_app(tmp_path / "b", adsb=False), drawn, "SDR")
     assert title not in hardware_text(sky_app(tmp_path / "auto", hw=SkyHardware(sdr=False)), drawn)
-    assert "Ready. It listens in the next wardrive." in hardware_text(sky_app(tmp_path / "auto+"), drawn)
+    assert "Ready. It listens in the next wardrive." in hardware_text(sky_app(tmp_path / "auto+"), drawn, "SDR")
     for hw, words in ((SkyHardware(sdr=False), "Not plugged in"),
                       (SkyHardware(decoder=False), "rtl-sdr is missing. Reinstall Quartermaster"),
                       (SkyHardware(), "Ready. It listens in the next wardrive.")):
-        text = hardware_text(sky_app(tmp_path / words[:6], hw=hw, adsb=True), drawn)
+        text = hardware_text(sky_app(tmp_path / words[:6], hw=hw, adsb=True), drawn, "SDR")
         assert title in text and words in text
     app = sky_app(tmp_path / "c", adsb=True)
     press(app, "W")
     hear(app, plane("a1b2c3", 25.2, -77.7))
-    text = hardware_text(app, drawn)
+    text = hardware_text(app, drawn, "SDR")
     assert "Running" in text and "1 aircraft" in text
     app.rtl.processes[0].exit("usb_claim_interface error -6\n")
     wait_for(lambda: app.drive.status()["adsb"]["state"] == "busy")
-    assert "In use by another program" in hardware_text(app, drawn)
+    assert "In use by another program" in hardware_text(app, drawn, "SDR")
 
 
 def test_the_wardrive_and_its_summary_count_aircraft_only_when_they_are_on(tmp_path, drawn, monkeypatch):
@@ -2909,12 +2921,12 @@ def test_auto_listens_for_aircraft_only_while_a_stick_is_plugged_in_also_when_it
     stick.append({"usb_id": "0bda:2838"})
     app.hw.sdr = [{"usb_id": "0bda:2838", "label": "RTL2838UHIDIR", "port": "1-1.3"}]
     hear(app, plane("a1b2c3", 25.2, -77.7))
-    assert "Running" in hardware_text(app, drawn) and "1 aircraft" in screen_text(app, drawn)
+    assert "Running" in hardware_text(app, drawn, "SDR") and "1 aircraft" in screen_text(app, drawn)
     stick.clear()
     app.rtl.processes[0].exit("usb_claim_interface error -6\n")
     wait_for(lambda: app.drive.status()["adsb"]["state"] == adsb.NO_DONGLE)
     app.hw.sdr = []
-    assert "Not plugged in" in hardware_text(app, drawn)
+    assert "Not plugged in" in hardware_text(app, drawn, "SDR")
     app.open("Wardrive")
     press(app, "ENTER", "ENTER")
     assert "Aircraft\n1" in screen_text(app, drawn) and app.drive.aircraft_path is not None
@@ -3298,16 +3310,16 @@ def test_the_hardware_screen_says_how_the_lora_cap_is(tmp_path, drawn):
     from tests.fakes import FakeCap
     title = "Cap LoRa-1262 for mesh nodes"
     assert title not in hardware_text(mesh_app(tmp_path / "a", cap=FakeCap(sx1262.ABSENT)), drawn)
-    text = hardware_text(mesh_app(tmp_path / "b", cap=FakeCap(sx1262.ABSENT), lora=True), drawn)
+    text = hardware_text(mesh_app(tmp_path / "b", cap=FakeCap(sx1262.ABSENT), lora=True), drawn, "LORA")
     assert title in text and "Not found. Plug it in, then switch on." in text
-    text = hardware_text(mesh_app(tmp_path / "c"), drawn)
+    text = hardware_text(mesh_app(tmp_path / "c"), drawn, "LORA")
     assert title in text and "Ready. It listens in the next wardrive." in text and "US 915" in text
-    assert "Off in Settings" in hardware_text(mesh_app(tmp_path / "d", lora=False), drawn)
-    assert "No LoRa band for this country" in hardware_text(mesh_app(tmp_path / "e", country="JP"), drawn)
+    assert "Off in Settings" in hardware_text(mesh_app(tmp_path / "d", lora=False), drawn, "LORA")
+    assert "No LoRa band for this country" in hardware_text(mesh_app(tmp_path / "e", country="JP"), drawn, "LORA")
     app = mesh_app(tmp_path / "f")
     press(app, "W")
     heard_meshtastic(app, 0x1A2B3C4D)
-    text = hardware_text(app, drawn)
+    text = hardware_text(app, drawn, "LORA")
     assert "Meshtastic LongFast 906.875 MHz" in text and "1 packet" in text
     app.cap.the_radio.error = sx1262.BUSY_ELSEWHERE
     wait_for(lambda: app.drive.status()["lora"]["reason"] == sx1262.BUSY_ELSEWHERE)

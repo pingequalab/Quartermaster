@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 
 #include "chip.h"
+#include "coordination.h"
 #include "node.h"
 #include "profile.h"
 #if NODE_SCOUT_GPIO_POLL_BENCH
@@ -50,6 +51,7 @@ typedef struct {
             bool ok;
         } a;
         char text[LOG_MAX + 1];
+        char coord_token[17];
         wire_cluster_t c;
         wire_node_t n;
         wire_joiner_t j;
@@ -156,6 +158,9 @@ static void write_rec(const rec_t *r)
         n = proto_status(line, sizeof(line), seq++, &s);
         break;
     }
+    case 'Q':
+        n = node_coord_line(line, sizeof(line), r->coord_token);
+        break;
     case 'H': {
         proto_hello_t h;
         node_hello(&h);
@@ -235,6 +240,7 @@ static void prepare(pending_t *p, const rec_t *r)
         n = proto_status(line, PROTO_LINE_MAX + 1, seq++, &s);
         break;
     }
+    case 'Q': n = node_coord_line(line, PROTO_LINE_MAX + 1, r->coord_token); break;
     case 'H': {
         proto_hello_t h;
         node_hello(&h);
@@ -393,7 +399,18 @@ static bool scout_command_ok(const char *line, size_t n)
         return false;
     }
     if (strcmp(c.name, "TO") == 0) {
+        if (c.argc >= 2 && strcmp(c.argv[1], "COORD") == 0) {
+            proto_cmd_t remote = c;
+            remote.argc -= 2;
+            for (int i = 0; i < remote.argc; ++i) {
+                remote.argv[i] = c.argv[i + 2];
+            }
+            return coord_args(&remote);
+        }
         return c.argc >= 2 && (strcmp(c.argv[1], "HELLO") == 0 || strcmp(c.argv[1], "PLAN") == 0);
+    }
+    if (strcmp(c.name, "COORD") == 0) {
+        return coord_args(&c);
     }
     static const char *const allowed[] = {"HELLO", "PLAN", "START", "STOP", "HUB", "USB", "PAIR", "ADMIT", "FORGET"};
     for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i) {
@@ -552,7 +569,7 @@ static bool put(const rec_t *r, TickType_t wait)
         __atomic_add_fetch(&node.dropped, 1, __ATOMIC_RELAXED);
         return false;
     }
-    QueueHandle_t target = r->kind == 'A' || r->kind == 'H' ? control_queue : queue;
+    QueueHandle_t target = r->kind == 'A' || r->kind == 'H' || r->kind == 'Q' ? control_queue : queue;
     if (xQueueSend(target, &owned, wait) == pdTRUE) {
 #else
     if (xQueueSend(queue, r, wait) == pdTRUE) {
@@ -619,6 +636,13 @@ void uplink_hello(void)
 void uplink_status(void)
 {
     rec_t r = {.kind = 'S'};
+    put(&r, pdMS_TO_TICKS(100));
+}
+
+void uplink_coord(const char *token)
+{
+    rec_t r = {.kind = 'Q'};
+    snprintf(r.coord_token, sizeof(r.coord_token), "%s", token);
     put(&r, pdMS_TO_TICKS(100));
 }
 

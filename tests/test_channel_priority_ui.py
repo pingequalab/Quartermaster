@@ -33,7 +33,7 @@ def test_channel_priority_default_and_saved_value(tmp_path, value):
     assert cfg["wifi_channel_priority"] == "auto"
     cfg["wifi_channel_priority"] = value
     config.save(cfg, path)
-    assert config.load(path)["wifi_channel_priority"] == value
+    assert config.load(path)["wifi_channel_priority"] == ("auto" if value == "shared" else value)
 
 
 @pytest.mark.parametrize("value", ["fast", "5+6", True, ["popular"], None])
@@ -70,9 +70,10 @@ def test_channel_priority_idle_change_only_updates_requested_setting(tmp_path, v
     before = dict(app.cfg)
     try:
         app.change("wifi_channel_priority", value)
-        assert app.cfg == dict(before, wifi_channel_priority=value)
-        assert app.recon.cfg["wifi_channel_priority"] == value
-        assert config.load(tmp_path / "config.json")["wifi_channel_priority"] == value
+        expected = "auto" if value == "shared" else value
+        assert app.cfg == dict(before, wifi_channel_priority=expected)
+        assert app.recon.cfg["wifi_channel_priority"] == expected
+        assert config.load(tmp_path / "config.json")["wifi_channel_priority"] == expected
         app.change("wifi_channel_priority", "auto")
         assert app.cfg == before
     finally:
@@ -120,10 +121,10 @@ def test_hardware_shows_actual_priority_interface_without_narrowing_band_badges(
         app.shutdown()
 
 
-def test_hardware_auto_has_no_priority_card_and_popular_idle_is_not_live(tmp_path):
+def test_hardware_auto_and_popular_show_intent_without_claiming_live_work(tmp_path):
     app = make_app(tmp_path, hw=Hardware(adapters=[USB]))
     try:
-        assert not any(card["title"].startswith("Channel priority") for card in screens.Hardware().cards(app))
+        assert any(card["title"] == "Channel priority" for card in screens.Hardware().cards(app))
         app.cfg["wifi_channel_priority"] = "popular"
         card = next(card for card in screens.Hardware().cards(app) if card["title"].startswith("Channel priority"))
         assert card["detail"] == "Starts with the next wardrive or Recon."

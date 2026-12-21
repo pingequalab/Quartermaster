@@ -44,10 +44,10 @@ class Proxy:
 class Harness:
     features = {managed_scan.FEATURE, managed_scan.SELECTED_FEATURE}
 
-    def __init__(self, adapters, **options):
+    def __init__(self, adapters, *, cfg=None, **options):
         self.adapters, self.now, self.requests, self.executed = deepcopy(adapters), 100., [], []
         self.halt = threading.Event()
-        self.subject = shared_scan.Shared({"wifi_channel_priority": "shared"},
+        self.subject = shared_scan.Shared({"wifi_channel_priority": "shared"} if cfg is None else cfg,
             connect=lambda: (self, "ready", ""), proxy=Proxy, clock=lambda: self.now,
             **dict({"held": lambda _: True}, **options))
 
@@ -291,11 +291,12 @@ def test_old_internal_callback_cannot_credit_reappeared_device(make):
     assert not test.subject.internal_receipts
 
 
-def test_disabled_and_incompatible_never_acquire_or_decorate():
+def test_incompatible_never_acquire_or_decorate():
     def forbidden(*args, **kwargs):
         raise AssertionError("unexpected side effect")
-    for cfg in ({}, {"wifi_channel_priority": "auto"},
-                {"wifi_channel_priority": "shared", "deep_scan": True}):
+    for cfg in ({"wifi_channel_priority": mode, key: True}
+                for mode in ("auto", "popular", "coordinated", "shared")
+                for key in ("deep_scan", "direct_scan", "radio_tuning")):
         plan = shared_scan.Shared(cfg, connect=forbidden, guard_factory=forbidden)
         radios = [INTERNAL, radio(1)]
         assert plan.attach(radios) is radios
