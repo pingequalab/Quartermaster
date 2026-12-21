@@ -56,8 +56,9 @@ root = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(root))
 from quartermaster.nodes import companion_channels, esp32
 from quartermaster.ui.screens.hardware import Hardware
+from quartermaster.ui.app import App
 assert pathlib.Path(esp32.__file__).resolve().is_relative_to(root)
-assert Hardware and esp32.NodeManager
+assert Hardware and App and esp32.NodeManager
 ordinary = SimpleNamespace(AIR=False, transport="serial")
 assert companion_channels.scope(ordinary, "US") is None
 assert companion_channels.accepts_identity(ordinary, None)
@@ -69,6 +70,22 @@ if sys.argv[2] == "absent":
 else:
     from quartermaster.nodes.scout_companion import TRANSPORT
     assert TRANSPORT == companion_channels.TRANSPORT
+from quartermaster import __main__
+from unittest.mock import patch
+class ReachedBoard(Exception):
+    pass
+# Stop before any hardware object is created. This still exercises the
+# entrypoint's platform/profile imports, with no configuration or device IO.
+profiles = ("cardputer",) if sys.argv[2] == "present" else ("st7735-128", "st7789-240", "r36max")
+for display in profiles:
+    with patch("quartermaster.system.config.load", return_value={}), \\
+            patch("quartermaster.system.topboard.TopBoard", side_effect=ReachedBoard):
+        try:
+            __main__.main(["--display", display], scout_profile=False)
+        except ReachedBoard:
+            pass
+        else:
+            raise AssertionError("Entrypoint did not reach the hardware boundary")
 """
     result = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(directory),
                              "present" if cardputer else "absent"],

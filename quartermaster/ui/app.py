@@ -24,7 +24,6 @@ from quartermaster.nodes import flasher
 from quartermaster.nodes.biscuit import BiscuitLink
 from quartermaster.nodes.esp32 import NodeManager, SCOUT_PLATFORM
 from quartermaster.nodes.jcmk import JcmkLink
-from quartermaster.nodes.scout_companion_profile import companion_reserved
 from quartermaster.online import accounts, updates_check, uploads
 from quartermaster.online.setup_server import SetupServer
 from quartermaster.online.stats import Stats, path_for
@@ -359,7 +358,10 @@ class App:
         profile = getattr(display, "profile", "cardputer")
         self.cardputer = getattr(display, "profile", None) == "cardputer"
         self._scout_profile = scout_profile if self.cardputer else None
-        self.companion_top_reserved = companion_reserved(self._scout_profile, cardputer=self.cardputer)
+        self.companion_top_reserved = False
+        if self.cardputer:
+            from quartermaster.nodes.scout_companion_profile import companion_reserved
+            self.companion_top_reserved = companion_reserved(self._scout_profile, cardputer=True)
         self.waveshare = profile in ("st7735-128", "st7789-240")
         self.diy_hat = diy_hat if self.waveshare else None
         if profile in ("st7735-128", "st7789-240", "r36max"):
