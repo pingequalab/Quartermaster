@@ -16,7 +16,7 @@ one visit schedule to another.
 ## Select the mode
 
 1. Stop Wardrive or Recon and wait for saving and radio cleanup to finish.
-2. Keep **USB monitor mode**, **Direct scans** and **Radio tuning** Off.
+2. Keep **USB monitor mode** and **Direct scans** Off. **Radio tuning** may keep its existing setting.
 3. Open **Settings > Scanning > Channel priority** and choose a visit mode.
 4. Connect any supported node normally. For Scout, use **Node > My nodes > Scout Cap** with its own USB
    socket empty while seated. Wait for GPS using the existing hardware screen.
@@ -59,10 +59,41 @@ Sharing applies to participating receivers. Independent receivers can still over
 not turn an incomplete assignment, pending cleanup or independent coverage into an unconditional claim
 that every radio has a different channel set.
 
-The mode requires Monitor, Direct scans and Radio tuning to be Off. It does not switch them off itself.
+The mode requires Monitor and Direct scans to be Off. It does not switch them off itself.
 An adapter that is connected to a network or carrying the default route is not taken over. The existing
 automatic-connection guard prevents eligible USB scanners from joining saved networks during an activity
 and restores only the state it actually changed when ownership ends.
+
+### Radio tuning with shared scans
+
+With Radio tuning enabled, each eligible USB adapter's existing managed scan owner also applies its
+tuning. There is no second tuning session competing with that owner. Tuning is requested after the
+physical adapter and exclusive scan reservation are verified, before the next sweep. Its saved setting
+does not change the channel allocation, enabled bands, Scout settings, GPS source or Bluetooth settings.
+
+The helper records the adapter identity and previous power-save state before changing it. Cleanup drains
+the scan, restores that same adapter's power-save state and returns transmit-power policy to automatic,
+then releases the reservation and returns control to NetworkManager. This does not reproduce an unknown
+prior manual transmit-power policy. A replacement adapter that inherits the interface name never receives
+the old adapter's restoration writes. Uncertain cleanup keeps ownership pending rather than permitting
+another scanner to race it.
+
+Power guard can request tuning to be undone on one physical adapter. The scan owner applies that request
+between sweeps; the UI shows it as pending until confirmed. It remains eased while that adapter stays
+present. Other adapters continue their assigned work. Built-in internet Wi-Fi and Scout do not receive
+these USB tuning commands.
+
+If a USB adapter becomes idle because another receiver covers its whole share, its existing owner can
+still apply a pending tuning undo. This does not start a scan, create a new lease or enable tuning on an
+idle radio. Power guard's existing recovery for a known stalled USB adapter also remains available through
+a short-lived control connection. The helper still refuses working adapters, unrelated devices and
+requests outside its existing reset limits.
+
+This path requires the helper capability `exclusive_tuning_v1`. An older helper can continue its existing
+shared scans without an unknown tuning command. Hardware then reports Radio tuning as unavailable rather
+than claiming that power saving was disabled. No tuning commands are sent for a radio outside the
+eligible shared set. A known owner shows tuning as pending while its ownership is being restored.
+The saved preference is retained for a later eligible reservation.
 
 ## Hardware combinations
 

@@ -296,7 +296,7 @@ def test_incompatible_never_acquire_or_decorate():
         raise AssertionError("unexpected side effect")
     for cfg in ({"wifi_channel_priority": mode, key: True}
                 for mode in ("auto", "popular", "coordinated", "shared")
-                for key in ("deep_scan", "direct_scan", "radio_tuning")):
+                for key in ("deep_scan", "direct_scan")):
         plan = shared_scan.Shared(cfg, connect=forbidden, guard_factory=forbidden)
         radios = [INTERNAL, radio(1)]
         assert plan.attach(radios) is radios

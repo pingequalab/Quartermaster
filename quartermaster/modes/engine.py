@@ -607,7 +607,8 @@ class Wardrive:
             guard.listening = deep.watched()
         if hasattr(deep, "moving"):
             guard.moving = deep.moving()
-        actions = guard.check(self._scanning, self._node_bands(), list(getattr(deep, "tuned", ()) or ()),
+        tuned = deep.tuned_names() if hasattr(deep, "tuned_names") else list(getattr(deep, "tuned", ()) or ())
+        actions = guard.check(self._scanning, self._node_bands(), tuned,
                               hasattr(self.fleet, "space"))
         refresh = False
         for name in guard.forget():
@@ -634,6 +635,9 @@ class Wardrive:
     def _reset_port(self, port):
         """A USB port reset through the radio helper: True when done, False when refused, None when the helper is
         not there to do it."""
+        reset = getattr(self.deep, "reset_port", None)
+        if reset is not None:
+            return reset(port)
         client = getattr(self.deep, "client", None)
         if client is None:
             return None
@@ -658,6 +662,8 @@ class Wardrive:
         ordinary, selected = selected_scan.split(chosen)
         try:
             deep = self.deep = self.deep_class(self.cfg)
+            if hasattr(deep, "delegate_tuning"):
+                deep.delegate_tuning(getattr(self, "_popular_channels", None))
             if not deep.open():
                 return deep.scanners(ordinary) + selected
             deep.plan_roles(ordinary, self._node_bands())

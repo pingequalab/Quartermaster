@@ -90,5 +90,5 @@ def test_legacy_coordinated_reports_keep_original_partner_evidence():
 def test_incompatible_owner_is_explicit_without_claiming_scans_are_disabled():
     raw = shared(state="incompatible", phase="")
     assert phase_words(raw) == "Independent scanning"
-    assert hardware_detail(raw) == "Monitor, Direct scans or Radio tuning is enabled"
+    assert hardware_detail(raw) == "Deep scan / Direct scans: On"
     assert ("Status", "Independent scanning") in priority_rows(raw)

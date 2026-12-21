@@ -1257,7 +1257,6 @@
     "Name, pattern or address": "名称、模式或地址",
     "Names and power": "名称和功率",
     "Names or addresses that are never written to a log.": "永不写入日志的名称或地址。",
-    "Needs Monitor, Direct scans and Radio tuning Off": "需关闭监听模式、直接扫描和无线电调优",
     "Needs a firmware update": "需要更新固件",
     "Needs a firmware update to be a hub": "需更新固件才能作为集线节点",
     "Needs two eligible USB adapters": "需要两个符合条件的 USB 适配器",

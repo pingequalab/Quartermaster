@@ -178,12 +178,20 @@ class _Share(selected_scan.Selection):
                 raise _Transition("Preparing the selected adapter's shared channels")
             return _ordinary(adapter)
         if not frequencies:
+            # An existing lease can become idle after another receiver takes
+            # this whole band. Power guard's undo must still reach its owner
+            # at this boundary, without starting a lease or another scan.
+            if controller.tuning_enabled and self.proxy is not None and not controller.tuning_wanted(self.member):
+                self.proxy.set_tuning(False)
+                self.proxy.apply_tuning_undo()
             return dict(adapter, scan_policy="shared-idle", scan_freqs=(), scan_bands=[])
         if self.proxy is None and not self.held(adapter["interface"]):
             if "scan_selection" in adapter:
                 raise _Transition("Waiting for USB automatic connection protection")
             return _ordinary(adapter)
         prepared = super().prepare(dict(adapter, scan_selection=list(self.requested)), halt)
+        if controller.tuning_enabled and self.proxy is not None:
+            self.proxy.set_tuning(controller.tuning_wanted(self.member))
         if "scan_selection" not in self.member.original:
             prepared.pop("scan_selection", None)
         controller._tick()
@@ -237,7 +245,9 @@ class Shared:
         self.lock, self.operations = threading.RLock(), threading.RLock()
         self.visit_mode = visit_mode(cfg.get("wifi_channel_priority", "auto"))
         self.enabled = True
-        self.incompatible = any(cfg.get(k) for k in ("deep_scan", "direct_scan", "radio_tuning"))
+        self.incompatible = any(cfg.get(k) for k in ("deep_scan", "direct_scan"))
+        self.tuning_enabled = bool(cfg.get("radio_tuning"))
+        self.tuning_eased = set()
         self.closed = self.retired = False
         self.generation = 0
         self.members, self.node_rows, self.node_expected, self.node_targets = {}, {}, {}, {}
@@ -250,7 +260,7 @@ class Shared:
         self.required, self.uncovered = (), ()
         self.target_sources = {}
         self.state = "incompatible" if self.enabled and self.incompatible else "pending" if self.enabled else "off"
-        self.phase, self.reason = "", "Turn off monitor mode, direct scans and radio tuning" if self.incompatible else ""
+        self.phase, self.reason = "", "Turn off monitor mode and direct scans" if self.incompatible else ""
         self.deadline, self.node_staged = None, False
         self.ordinary_restored = False
         self.independent_participant_count = 0
@@ -1007,6 +1017,12 @@ class Shared:
                 self.independent_participant_count = sum(a.get("external") is True and a.get("radio_id") not in eligible
                                                          for a in adapters)
                 self.inventory = eligible
+                # Temporary ineligibility (for example an external connection)
+                # is not an unplug. Keep Power guard's intent for the physical
+                # device even while it is outside the shared scan inventory.
+                present = [tuple(a.get(k) for k in ("radio_id", "interface", "phy", "ifindex",
+                                                   "usb_id", "driver", "mac")) for a in adapters]
+                self.tuning_eased = {identity for identity in self.tuning_eased if identity in present}
                 for identity, (fp, _) in eligible.items():
                     self._target_locked(("usb", identity), fp[5])
                 for fp in internal:
@@ -1042,6 +1058,44 @@ class Shared:
 
     def observe(self, adapters):
         return None
+
+    def tuning_wanted(self, member):
+        with self.lock:
+            return self.tuning_enabled and _incarnation(member.fingerprint) not in self.tuning_eased
+
+    def ease_tuning(self, interface):
+        """Power guard queues an undo on this physical radio's scan owner."""
+        with self.lock:
+            if self.closed or self.retired or not self.tuning_enabled:
+                return False
+            member = next((m for m in self.members.values() if m.original["interface"] == interface), None)
+            if member is None or _incarnation(member.fingerprint) in self.tuning_eased:
+                return False
+            self.tuning_eased.add(_incarnation(member.fingerprint))
+            if member.plan.proxy is not None:
+                member.plan.proxy.set_tuning(False)
+            return True
+
+    def tuning_status(self):
+        """A snapshot only: no helper calls, scans, or ownership changes."""
+        with self.lock:
+            if not self.tuning_enabled or self.incompatible:
+                return {}
+            result = {}
+            for member in self.members.values():
+                proxy = member.plan.proxy
+                desired = _incarnation(member.fingerprint) not in self.tuning_eased
+                status = dict(getattr(proxy, "tuning_status", {}) or {})
+                if self.closed or self.retired or member.plan.closed or proxy is None or proxy.state != "ready":
+                    status = {"state": "pending"}
+                elif getattr(proxy, "tuning_applied", None) is not desired:
+                    status = {"state": "pending"}
+                if status.get("state") == "eased":
+                    status["eased"] = True
+                elif status.get("state") != "applied":
+                    status["error"] = status.get("state", "pending")
+                result[member.original["interface"]] = status
+            return result
 
     @property
     def status(self):

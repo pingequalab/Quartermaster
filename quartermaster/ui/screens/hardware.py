@@ -327,6 +327,10 @@ class Hardware(Screen):
         if tuning and tuning.get("eased"):
             words = {"detail": (words["detail"] + "  ·  " if words.get("detail") else "") +
                      ui_message("Tuning undone to save USB power"), "detail_color": AMBER}
+        elif tuning and tuning.get("state") in ("pending", "unsupported", "declined"):
+            words = {"detail": ui_message("Radio tuning") + ": " +
+                     (ui_message("Waiting") if tuning["state"] == "pending" else ui_message("Unavailable")),
+                     "detail_color": AMBER}
         elif tuning and not tuning.get("error"):
             tx = tuning.get("txpower")
             limit = tuning.get("limit")

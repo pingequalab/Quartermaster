@@ -233,6 +233,8 @@ class Recon:
         ordinary, selected = selected_scan.split(usable)
         try:
             deep = self.deep = self.deep_class(self.cfg)
+            if hasattr(deep, "delegate_tuning"):
+                deep.delegate_tuning(getattr(self, "_popular_channels", None))
             if not deep.open():
                 return deep.scanners(ordinary) + selected
             deep.plan_roles(ordinary, self._node_bands())

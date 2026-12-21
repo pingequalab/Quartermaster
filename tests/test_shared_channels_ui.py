@@ -85,7 +85,7 @@ def test_failed_shared_cleanup_is_not_reported_as_restored_early():
 def test_inactive_shared_status_does_not_reuse_last_committed_phase(state, label):
     status = shared(state=state)
     assert phase_words(status) == label
-    assert hardware_detail(status) == ("Monitor, Direct scans or Radio tuning is enabled"
+    assert hardware_detail(status) == ("Deep scan / Direct scans: On"
                                        if state == "incompatible" else label)
 
 

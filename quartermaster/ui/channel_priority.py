@@ -23,7 +23,7 @@ def mode_help(value):
 def state_words(state):
     state = state if isinstance(state, str) else ""
     return {"off": ui_message("Auto"), "no-history": ui_message("No usable history"),
-            "incompatible": ui_message("Needs Monitor, Direct scans and Radio tuning Off"),
+            "incompatible": ui_message("Deep scan") + " / " + ui_message("Direct scans") + ": " + ui_message("Off"),
             "no-adapter": ui_message("No eligible USB adapter"), "pending": ui_message("Waiting"),
             "active": ui_message("Scanning"), "failed": ui_message("Unavailable"),
             "stopped": ui_message("Stopped")}.get(state, ui_message("Unavailable"))
@@ -145,7 +145,7 @@ def hardware_detail(state):
     failure = checked_failure({"phase": state.get("failure_phase"), "category": state.get("failure_category")})
     if state.get("policy") == "shared":
         if state.get("state") == "incompatible":
-            return ui_message("Monitor, Direct scans or Radio tuning is enabled")
+            return ui_message("Deep scan") + " / " + ui_message("Direct scans") + ": " + ui_message("On")
         if recovery_words(state):
             return recovery_reason(state) or recovery_words(state)
         if shared_applied(state) and state["uncovered_channels"]:
