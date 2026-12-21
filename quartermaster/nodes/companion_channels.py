@@ -8,11 +8,11 @@ The accepted profile identifies the installed candidate, not remote attestation.
 
 from dataclasses import dataclass
 
-from quartermaster.nodes.scout_companion import CompanionProfile, SOURCE_COMMIT, TRANSPORT
 from quartermaster.radio import planner
 
 
 _SOURCE = "6ba6936807d00be159541f8cd64d9cb1192e6c97"
+TRANSPORT = "scout-gpio-sync2w-v1"
 _WORLD = 0x000001fe
 _US = 0x03fffffe
 _EU = 0x000ffffe
@@ -81,6 +81,14 @@ def scope(link, country):
     """
     if link is None or link.AIR or link.transport != TRANSPORT:
         return None
+    # Generic node imports also serve packages that deliberately omit Scout.
+    # Only a claimed Companion connection needs its Cardputer-only profile.
+    try:
+        from quartermaster.nodes.scout_companion import CompanionProfile, SOURCE_COMMIT
+    except ModuleNotFoundError as exc:
+        if exc.name != "quartermaster.nodes.scout_companion":
+            raise
+        return frozenset()
     profile = getattr(link, "companion_profile", None)
     receipt = _identity_receipt(link)
     if type(profile) is not CompanionProfile or SOURCE_COMMIT != _SOURCE or not profile.valid() or \

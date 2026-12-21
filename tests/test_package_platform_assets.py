@@ -43,6 +43,39 @@ def assert_scout_modules(files, *, cardputer):
         assert files[name] == (ROOT / "quartermaster" / name).read_bytes(), name
 
 
+def assert_packaged_node_imports(files, directory, *, cardputer):
+    """Exercise the shipped module graph, without the source tree filling missing files."""
+    for name, data in files.items():
+        path = directory / "quartermaster" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    script = """
+import pathlib, sys
+from types import SimpleNamespace
+root = pathlib.Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+from quartermaster.nodes import companion_channels, esp32
+from quartermaster.ui.screens.hardware import Hardware
+assert pathlib.Path(esp32.__file__).resolve().is_relative_to(root)
+assert Hardware and esp32.NodeManager
+ordinary = SimpleNamespace(AIR=False, transport="serial")
+assert companion_channels.scope(ordinary, "US") is None
+assert companion_channels.accepts_identity(ordinary, None)
+if sys.argv[2] == "absent":
+    assert "quartermaster.nodes.scout_companion" not in sys.modules
+    claimed = SimpleNamespace(AIR=False, transport=companion_channels.TRANSPORT)
+    assert companion_channels.scope(claimed, "US") == frozenset()
+    assert "quartermaster.nodes.scout_companion" not in sys.modules
+else:
+    from quartermaster.nodes.scout_companion import TRANSPORT
+    assert TRANSPORT == companion_channels.TRANSPORT
+"""
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(directory),
+                             "present" if cardputer else "absent"],
+                            cwd=directory, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("target", ["cardputer", "pi", "r36max"])
 def test_platform_copy_filters_only_the_scout_modules_and_assets(tmp_path, monkeypatch, target):
     source = tmp_path / "source" / "quartermaster"
@@ -96,6 +129,7 @@ def test_debian_package_keeps_standard_node_images_and_limits_scout_to_cardputer
     assert_node_assets({name[len("assets/node/"):]: data for name, data in files.items()
                         if name.startswith("assets/node/")}, cardputer=target == "cardputer")
     assert_scout_modules(files, cardputer=target == "cardputer")
+    assert_packaged_node_imports(files, tmp_path / "installed", cardputer=target == "cardputer")
 
 
 def test_r36max_zip_keeps_standard_node_images_and_omits_cardputer_scout(tmp_path, monkeypatch):
@@ -108,3 +142,4 @@ def test_r36max_zip_keeps_standard_node_images_and_omits_cardputer_scout(tmp_pat
                         if name.startswith("assets/node/")}, cardputer=False)
     assert_scout_modules(files, cardputer=False)
     assert not any(name.startswith("vendor/pingequa_sync2w/") for name in files)
+    assert_packaged_node_imports(files, tmp_path / "installed", cardputer=False)

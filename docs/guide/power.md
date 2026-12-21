@@ -41,7 +41,7 @@ Some powered hubs wrongly tell Linux they have no power of their own. If yours i
 
 ## A USB port on the top port
 
-The CardputerZero's own USB hub has a fourth port. The Valleytech **USB-EXPANSION** board connects its **D+**, **D-**, **5VOUT** and **GND** contacts to a female USB-A socket, with a **10 ÂµF capacitor across 5 V and GND**. The CardputerZero supplies the USB controller and switch; the board adds a socket, not another controller or power supply. See the [board guide](top-port-usb.md) for connector numbers, the capacitor connection, firmware implementation and compatibility limits.
+The CardputerZero's own USB hub has a fourth port. The Valleytech **USB-EXPANSION** board connects its **D+**, **D-**, **5VOUT** and **GND** contacts to a female USB-A socket, with a **10 µF capacitor across 5 V and GND**. The CardputerZero supplies the USB controller and switch; the board adds a socket, not another controller or power supply. See the [board guide](top-port-usb.md) for connector numbers, the capacitor connection, firmware implementation and compatibility limits.
 
 ![A USB-EXPANSION board on the top port of a CardputerZero, with a USB Wi-Fi adapter in its socket](../screens/top-usb-board.jpg)
 
@@ -58,7 +58,7 @@ What works there:
 
 What to know:
 
-- The port shares the CardputerZero's USB bandwidth and power budget. The 10 ÂµF capacitor provides local decoupling, not additional sustained current. Use a powered hub for demanding combinations, as above.
+- The port shares the CardputerZero's USB bandwidth and power budget. The 10 µF capacitor provides local decoupling, not additional sustained current. Use a powered hub for demanding combinations, as above.
 - While **Top port USB** is **On**, the 5 V of the top port stays on. Without it, Quartermaster switches that 5 V off and on again while GPS **Auto** looks for a Cap or Grove GPS, and a USB board on the top port would lose its device each time.
 - **A Cap LoRa-1262 comes first.** The cap uses the same two pins, so only one of the two can be on the top port. You can leave **Top port USB** **On** when exchanging those boards with power off: at each start Quartermaster first looks for the cap, and makes the pins a USB port only when no cap answers. With a cap fitted the pins stay GPIO. Turning the setting **On** with a cap fitted says "A LoRa cap is fitted. It uses these pins."
 - **CardConverter V2 needs GPIO mode too.** Its presence is not detected by the LoRa-cap check. Keep **Top port USB Off** for it; converter support is still in [design review](cardconverter-v2.md).
