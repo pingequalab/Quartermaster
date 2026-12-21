@@ -10,19 +10,6 @@ from quartermaster.lora import sx1262
 from quartermaster.system import hardware
 
 
-def companion_reserved(profile, *, cardputer=False):
-    """An approved Companion owns the header even before its C5 is connected.
-
-    Approval selects effective ownership, not a replacement saved preference.
-    Ordinary Cardputer, FLOW2 and other display profiles keep their existing
-    routing. Import the Cardputer-only profile only for that actual platform.
-    """
-    if cardputer is not True:
-        return False
-    from quartermaster.nodes.scout_companion import CompanionProfile
-    return type(profile) is CompanionProfile and profile.valid()
-
-
 class TopUsb:
     def __init__(self, cap, switch=None, *, reserved=False):
         self.cap, self.switch = cap, switch

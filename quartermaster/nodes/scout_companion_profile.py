@@ -17,6 +17,19 @@ PROFILE = {"schema": 1, "profile": "cm0-scout-sync2w-v1", "firmware": "0.4.0-rc"
            "source_commit": "6ba6936807d00be159541f8cd64d9cb1192e6c97"}
 
 
+def companion_reserved(profile, *, cardputer=False):
+    """An approved Companion owns the header even before its C5 is connected.
+
+    Approval selects effective ownership, not a replacement saved preference.
+    Ordinary Cardputer, FLOW2 and other display profiles keep their existing
+    routing. Import the Cardputer-only profile only for that actual platform.
+    """
+    if cardputer is not True:
+        return False
+    from quartermaster.nodes.scout_companion import CompanionProfile
+    return type(profile) is CompanionProfile and profile.valid()
+
+
 def _unique(pairs):
     value = {}
     for key, item in pairs:

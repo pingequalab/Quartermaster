@@ -7,8 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from quartermaster import __main__ as entry
-from quartermaster.lora import sx1262, topusb, usbstick
+from quartermaster.lora import sx1262, usbstick
 from quartermaster.nodes.scout_companion import CompanionProfile
+from quartermaster.nodes.scout_companion_profile import companion_reserved
 from quartermaster.nodes.scout_managed import FirmwareProfile
 from quartermaster.system import config, hardware
 from quartermaster.ui import screens
@@ -23,9 +24,9 @@ from tests.fakes import Display
     (CompanionProfile(accepted=True), True),
 ])
 def test_only_exact_valid_companion_approval_reserves_header(profile, expected):
-    assert topusb.companion_reserved(profile, cardputer=True) is expected
+    assert companion_reserved(profile, cardputer=True) is expected
     for cardputer in (False, "cardputer", None):
-        assert topusb.companion_reserved(profile, cardputer=cardputer) is False
+        assert companion_reserved(profile, cardputer=cardputer) is False
 
 
 def approved_app(tmp_path, monkeypatch, **settings):
