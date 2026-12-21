@@ -8,7 +8,7 @@ from quartermaster.ui.keys import Key
 from tests.fakes import Display, NO_FIX
 from tests.test_core import NOW
 from tests.test_ui import make_app, press, screen_text, settle, typed
-from tests.test_uploads import KEYS
+from tests.test_uploads import KEYS, make_log
 from tools import render_screens
 
 
@@ -692,14 +692,36 @@ def test_the_hat_logs_tell_an_aircraft_log_from_a_wardrive_and_say_when_an_uploa
 
 
 @pytest.mark.parametrize("suffix", ["summary.csv", "nofix.csv"])
-def test_the_hat_marks_local_recordings_and_omits_the_upload_action(app, monkeypatch, suffix):
+def test_the_hat_local_only_list_never_uploads_but_mixed_all_offers_batch_scope(app, monkeypatch, suffix):
     app.logs_dir.mkdir(parents=True, exist_ok=True)
-    (app.logs_dir / ("quartermaster_20261118-110640." + suffix)).write_text("MAC\n")
+    local = app.logs_dir / ("quartermaster_20261118-110640." + suffix)
+    local.write_text("MAC\n")
+    requested = []
+    monkeypatch.setattr(app, "upload_now", lambda name=None: requested.append(name))
     app.open("Logs")
     found = [(text, fill) for text, _, _, fill in on_hat(app, monkeypatch)]
     assert ("LOCAL", gfx.AMBER) in found
     assert "U" not in {key for key, _ in app.screen.hints(app)}
     assert app.compose().size == (app.display.width, app.display.height)
+    press(app, "U")
+    assert requested == []
+    make_log(app.logs_dir, name="quartermaster_20261118-120640.wigle.csv")
+    app.stale()
+    app.screen.index = next(index for index, entry in enumerate(app.screen.files(app)) if entry.get("local"))
+    assert ("U", "Upload all saved") in app.screen.hints(app)
+    press(app, "TAB")
+    labels = [label for label, _ in app.square.actions]
+    assert "Upload all saved" in labels
+    press(app, *["DOWN"] * labels.index("Upload all saved"), "ENTER")
+    assert requested == [None]  # The All action is a batch, not this highlighted LOCAL file.
+    assert local not in app.uploader.logs() and uploads.sites(local.name) == ()
+    press(app, "ENTER")
+    assert isinstance(app.screen, screens.LogDetail) and app.screen.entry["local"]
+    assert "U" not in {key for key, _ in app.screen.hints(app)}
+    press(app, "U")
+    assert requested == [None]
+    assert app.toast_text == "Local records without GPS are never uploaded"
+    press(app, "ESC")
     monkeypatch.setattr(app, "is_active_log", lambda path: True)
     app.stale()
     found = [(text, fill) for text, _, _, fill in on_hat(app, monkeypatch)]

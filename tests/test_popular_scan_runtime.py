@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from quartermaster.radio import helper_client, managed_scan, selected_scan, wifi
+from quartermaster.radio import helper_client, managed_scan, selected_scan, shared_scan, wifi
 from tests.test_scan_roles import INTERNAL, USB, OTHER
 from tests.test_selected_scan import Proxy, SelectedHelper
 
@@ -289,17 +289,21 @@ def test_mode_lifecycle_keeps_other_radios_and_forwards_every_observation(tmp_pa
     from tests.fakes import NoBle, QuietFleet, Silent
     from tests.test_engine import Alerts, FakeGPS, FIX, NOW
     radios, histories = [INTERNAL, USB, OTHER], []
-    actual_popular, actual_selections = selected_scan.Popular, selected_scan.Selections
-    def popular(cfg, logs, **kwargs):
-        choice = actual_popular(cfg, logs, history_factory=History,
-                                connect=lambda: (SelectedHelper(), '', ''), **kwargs)
-        histories.append(choice)
-        return choice
-    def selections(**kwargs):
-        kwargs['held'] = lambda _: True
-        return actual_selections(connect=lambda: (SelectedHelper(), '', ''), proxy=ScanningProxy, **kwargs)
-    monkeypatch.setattr(selected_scan, 'Popular', popular)
-    monkeypatch.setattr(selected_scan, 'Selections', selections)
+    class Learned(History):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.profile.scores = ((5180, 9),)
+    class Shared(shared_scan.Shared):
+        def __init__(self, cfg, logs, **kwargs):
+            kwargs['held'] = lambda _: True
+            super().__init__(cfg, logs, history_factory=Learned, proxy=ScanningProxy,
+                             connect=lambda: (SelectedHelper(), '', ''), **kwargs)
+            histories.append(self)
+    def unexpected(*args, **kwargs):
+        pytest.fail('Popular visit mode must not create a second independent owner')
+    monkeypatch.setattr(engine.shared_scan, 'Shared', Shared)
+    monkeypatch.setattr(selected_scan, 'Popular', unexpected)
+    monkeypatch.setattr(selected_scan, 'Selections', unexpected)
     monkeypatch.setattr(engine.hardware, 'wifi_adapters', lambda: deepcopy(radios))
     monkeypatch.setattr(engine.Wardrive, '_housekeeping', lambda self: None)
     monkeypatch.setattr(engine.Wardrive, '_sync_usb_connections', lambda *a: None)
@@ -315,16 +319,36 @@ def test_mode_lifecycle_keeps_other_radios_and_forwards_every_observation(tmp_pa
     scanner = None
     try:
         subject.start()
-        histories[0].worker.join(2)
-        subject._follow_adapters()
+        choice = histories[0]
+        for _ in range(30):
+            subject._follow_adapters()
+            for row in subject.fleet.adapters:
+                if row.get('external') is False:
+                    assert 'scan_plan' not in row
+                    row['scan_observer'](row, 'completed', .1)
+                    continue
+                request = row['scan_plan'].prepare(row, threading.Event())
+                if request.get('scan_policy') == 'selected-bands':
+                    row['scan_observer'](request, 'completed', .1)
+            choice._tick()
+            if choice.status['state'] == 'active':
+                break
+        assert choice.status['state'] == 'active' and choice.history.started
         adapters = subject.fleet.adapters
-        assert adapters[0] == INTERNAL and adapters[2] == OTHER
-        chosen = adapters[1]
-        assert isinstance(chosen['scan_plan'], selected_scan.PopularSelection)
+        assert [{key: row[key] for key in original} for row, original in zip(adapters, radios)] == radios
+        assert all(row['scan_plan'].shared_scan_owner for row in adapters if row.get('external'))
+        members = tuple(choice.members.values())
+        assert all(member.plan.proxy.calls == ['open'] for member in members)
+        chosen = next(row for row in adapters if row.get('external') and
+                      5180 in choice.members[row['radio_id']].current)
+        member = choice.members[chosen['radio_id']]
         scanner = wifi.AdapterScanner(chosen, runner=lambda *a, **k: pytest.fail('ordinary fallback'))
-        scanner.scan()
+        before = member.receipt
         observed = scanner.scan()
+        assert member.schedule.priority_sweeps == 1 and member.receipt == before
         assert len(observed) == 3
+        assert {item['band'] for item in observed} == {'2.4', '5'}
+        assert scanner.active_policy == 'selected-bands' and scanner.active_bands == ['5']
         subject._wifi_sink(observed, chosen)
         if mode == 'wardrive':
             assert set(subject.watch.wifi) == {item['bssid'] for item in observed}
@@ -332,21 +356,26 @@ def test_mode_lifecycle_keeps_other_radios_and_forwards_every_observation(tmp_pa
         else:
             assert subject.totals['wifi'] == 3
             assert subject.counters['observations'] == 3
-        assert subject._channel_priority_status()['priority_sweeps'] == 1
+        assert choice.status['priority_usb_participant_count'] == 1
+        assert choice.status['usb_participant_count'] == 2 and choice.status['fixed_participant_count'] == 1
     finally:
         subject.stop()
         if scanner is not None:
             scanner.close()
-        if subject._closed_selected_scans is not None:
-            for plan in subject._closed_selected_scans.plans.values():
+        if histories:
+            for member in histories[0].members.values():
+                plan = member.plan
                 if plan.cleanup is not None:
                     plan.cleanup.join(2)
+                    assert not plan.cleanup.is_alive()
+                assert plan.proxy is None or plan.proxy.state == 'restored'
         subject.wifi_names.close(timeout=2)
     assert histories[0].history.closed
     assert subject._channel_priority_status()['state'] == 'stopped'
     if mode == 'wardrive':
         assert subject.rows == 3
-        assert subject.performance_status()['channel_priority']['priority_sweeps'] == 1
+        report = subject.performance_status()['channel_priority']
+        assert report['policy'] == 'shared' and report['visit_mode'] == 'popular' and report['state'] == 'stopped'
 
 
 def test_discovery_retry_is_bounded_and_normal_scans_continue(tmp_path):

@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "quartermaster"
 MODULES = sorted(path for path in PACKAGE.rglob("*.py") if "__pycache__" not in path.parts)
 LAYERS = {
+    "vendor": -1,
     "system": 0,
     "logbook": 1, "radio": 1,
     "aircraft": 2, "alerts": 2,

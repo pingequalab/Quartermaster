@@ -410,7 +410,7 @@ def test_a_damaged_aircraft_or_mesh_file_is_refused_and_the_logs_after_it_still_
     assert up.ledger.entry(damaged.name, "wardrift")["detail"] == "The %s file cannot be read" % kind
 
 
-def test_with_only_when_asked_no_next_try_is_promised(tmp_path, monkeypatch):
+def test_manual_batch_promises_bounded_retries_then_requires_another_request(tmp_path, monkeypatch):
     from quartermaster.ui import gfx, screens
     monkeypatch.setattr(uploads, "BACKOFF", (0.3,) * 5)
     monkeypatch.setattr(uploads, "IDLE_CHECK", 0.1)
@@ -431,14 +431,19 @@ def test_with_only_when_asked_no_next_try_is_promised(tmp_path, monkeypatch):
     up.start()
     try:
         up.kick(manual=True)
-        assert until(lambda: len(calls) == 3)
-        time.sleep(0.6)
+        assert until(lambda: up.status()["next_try"] is not None)
         status = up.status()
-        assert len(calls) == 3 and status["next_try"] is None
+        assert len(calls) == 3 and status["manual_waiting"] == 3
+        assert "Next try in" in screens.Uploads.headline(status, time.time())[0]
+        assert until(lambda: up.status()["manual_paused"] == 3 and up.status()["next_try"] is None)
+        assert len(calls) == 3 * uploads.MAX_MANUAL_FAILURES
+        time.sleep(0.2)  # Further idle wakeups cannot renew exhausted manual permission.
+        assert len(calls) == 3 * uploads.MAX_MANUAL_FAILURES
+        status = up.status()
         assert screens.Uploads.headline(status, time.time()) == ("3 uploads waiting. Press OK to send", gfx.AMBER)
         cfg["auto_upload"] = True
         up.kick()
-        assert until(lambda: up.status()["next_try"] is not None) and len(calls) >= 6
+        assert until(lambda: up.status()["next_try"] is not None) and len(calls) >= 3 * (uploads.MAX_MANUAL_FAILURES + 1)
         cfg["auto_upload"] = False
         assert up.status()["next_try"] is None
     finally:
@@ -505,7 +510,7 @@ def test_an_upload_list_that_cannot_be_saved_is_noted_and_holds_the_uploads_unti
     accounts.save({"wdgwars_key": "f" * 64}, acc)
     monkeypatch.setattr(faults, "path", tmp_path / "errors.log")
     real = os.replace
-    full = [True]
+    full = [False]
 
     def replace(src, dst):
         if full[0] and str(dst).endswith("uploads.json"):
@@ -515,11 +520,17 @@ def test_an_upload_list_that_cannot_be_saved_is_noted_and_holds_the_uploads_unti
     sends = []
 
     def sender(service, path, *args, **kwargs):
+        info = path.stat()
+        bound = uploads.Ledger(tmp_path / "uploads.json").entry(path.name, service)
+        assert bound["source"] == {"size": info.st_size, "mtime_ns": info.st_mtime_ns}
+        if not sends:
+            full[0] = True  # The initial binding saved; now fail the delivery receipt.
         sends.append(path.name)
         return uploads.Outcome(uploads.DONE, "ok")
     up = uploads.Uploader(tmp_path, {}, accounts_path=acc, sender=sender)
     assert up.run_pass() is True and len(sends) == 1
-    assert not (tmp_path / "uploads.json").exists() and not (tmp_path / ".uploads.json").exists()
+    assert uploads.Ledger(tmp_path / "uploads.json").state(sends[0], "wdgwars") == uploads.RETRY
+    assert not (tmp_path / ".uploads.json").exists()
     assert "Saving the upload list" in (tmp_path / "errors.log").read_text()
     assert up.run_pass() is True and len(sends) == 1
     full[0] = False

@@ -201,6 +201,11 @@ def no_wardrive_left_running(monkeypatch):
     yield
     for drive in started:
         engine.Wardrive.stop(drive)
+        # Production Stop deliberately does not wait for an optional cache
+        # writer. Settle this test's own writer before the next test measures
+        # file descriptors; a caller-owned shared history belongs to its fixture.
+        if drive._own_wifi_names:
+            assert drive.wifi_names.close(timeout=2.0) is not False
 
 
 @pytest.fixture(autouse=True)

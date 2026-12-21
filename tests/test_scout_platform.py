@@ -189,3 +189,51 @@ def test_other_platforms_scan_and_stop_without_importing_excluded_scout_modules(
     assert app.recon_running
     app.recon.stop()
     assert app.flash_blocked() == ""
+
+
+@pytest.mark.parametrize("profile,size", [("st7735-128", 128), ("st7789-240", 240)])
+@pytest.mark.parametrize("selection", ["hub", "wireless"])
+@pytest.mark.parametrize("hub_state", ["ready", "unplugged", "error"])
+def test_diy_hub_and_wireless_rows_render_without_scout_modules(
+        tmp_path, monkeypatch, drawn, profile, size, selection, hub_state):
+    from tests.test_nodes import AIR1
+    from tests.test_package_platform_assets import SCOUT_MODULES
+
+    excluded = {"quartermaster." + name[:-3].replace("/", ".") for name in SCOUT_MODULES}
+    original = builtins.__import__
+
+    def guarded(name, *args, **kwargs):
+        assert name not in excluded, "DIY hub imported excluded Scout module: " + name
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded)
+    monkeypatch.setattr(Display, "profile", profile)
+    monkeypatch.setattr(Display, "width", size, raising=False)
+    rig = hub_rig(tmp_path / "bus", allow_scout=False)
+    app = make_app(tmp_path, manager=rig.manager)
+    rig.manager.scan()
+    rig.settle()
+    hub = dict(rig.manager.hub())
+    if hub_state == "unplugged":
+        hub["connected"] = False
+    elif hub_state == "error":
+        hub["error"] = "Synthetic hub failure"
+    monkeypatch.setattr(rig.manager, "hub", lambda: hub)
+    target = HUB if selection == "hub" else AIR1
+    page = ui.Nodes()
+    app.push(page)
+    page.index = next(i for i, (kind, node) in enumerate(page.rows(app))
+                      if kind == "known" and node["id"] == target)
+    image = app.compose()
+    assert image.size == (size, size)
+    text = " ".join(drawn)
+    if hub_state == "unplugged":
+        assert "unplugged" in text
+        assert ui.hub_note(app)[0] == "The hub is unplugged. Wireless nodes wait for it."
+    elif hub_state == "error":
+        assert "Synthetic hub failure" in text
+        assert ui.hub_note(app)[0] == "Synthetic hub failure"
+    else:
+        assert ui.hub_note(app) is None
+    app.push(ui.NodeDetail(target))
+    assert app.compose().size == (size, size)

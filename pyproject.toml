@@ -30,7 +30,7 @@ version = { attr = "quartermaster.__version__" }
 include = ["quartermaster*"]
 
 [tool.setuptools.package-data]
-quartermaster = ["assets/**/*"]
+quartermaster = ["assets/**/*", "vendor/pingequa_sync2w/LICENSE", "vendor/pingequa_sync2w/ORIGIN.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -613,9 +613,21 @@ def test_estimates_come_from_the_chip_table(usb_id, driver, expected):
 
 def test_the_wardrive_screen_tells_once_and_the_hardware_screen_shows_the_budget(tmp_path, drawn):
     from tests.test_ui import hardware_text, make_app, press, screen_text
+
+    def reachable_hardware_text(app):
+        text = hardware_text(app, drawn)
+        # Coordination adds a card; power details must remain reachable using
+        # the actual bounded scroll controls, even below the initial viewport.
+        count = len(app.screen.cards(app))
+        for _ in range(max(0, count - 1)):
+            press(app, "DOWN")
+            text += "\n" + screen_text(app, drawn)
+        assert app.screen.top == count - 1
+        return text
+
     app = make_app(tmp_path)
     app.hw.power = powerguard.usb_load(owner_rig(tmp_path))
-    text = hardware_text(app, drawn)
+    text = reachable_hardware_text(app)
     assert "Too many adapters for USB power" in text and "Unpowered hub: about 1,050 of 900 mA" in text
     app = make_app(tmp_path / "drive")
     press(app, "W")
@@ -633,7 +645,7 @@ def test_the_wardrive_screen_tells_once_and_the_hardware_screen_shows_the_budget
     screen_text(app, drawn)
     screen_text(app, drawn)
     assert toasts == [powerguard.WORDS["eased"], "wlan2 paused: not enough USB power"]
-    text = hardware_text(app, drawn)
+    text = reachable_hardware_text(app)
     assert "Paused to save USB power" in text and "USB power ran short" in text
     assert "USB power ran short: 1 adapter paused" in text and "The Pi reports under-voltage" in text
 

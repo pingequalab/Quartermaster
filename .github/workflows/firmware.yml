@@ -3,9 +3,9 @@ name: Firmware
 on:
   push:
     branches: [main]
-    paths: ['firmware/**', 'quartermaster/assets/node/**', 'tools/check_scout_build.py', 'tools/check_scout_gpio_build.py', 'tools/check_scout_gpio_equivalence.py', 'tests/test_scout_gpio_equivalence.py', 'tests/test_scout_gpio_build.py', 'tests/test_scout_gpio_recipe.py', '.github/workflows/firmware.yml']
+    paths: ['firmware/**', 'quartermaster/assets/node/**', 'tools/check_node_candidate.py', 'tools/check_scout_build.py', 'tools/check_scout_gpio_build.py', 'tools/check_scout_gpio_equivalence.py', 'tests/test_node_candidate.py', 'tests/test_scout_gpio_equivalence.py', 'tests/test_scout_gpio_build.py', 'tests/test_scout_gpio_recipe.py', '.github/workflows/firmware.yml']
   pull_request:
-    paths: ['firmware/**', 'quartermaster/assets/node/**', 'tools/check_scout_build.py', 'tools/check_scout_gpio_build.py', 'tools/check_scout_gpio_equivalence.py', 'tests/test_scout_gpio_equivalence.py', 'tests/test_scout_gpio_build.py', 'tests/test_scout_gpio_recipe.py', '.github/workflows/firmware.yml']
+    paths: ['firmware/**', 'quartermaster/assets/node/**', 'tools/check_node_candidate.py', 'tools/check_scout_build.py', 'tools/check_scout_gpio_build.py', 'tools/check_scout_gpio_equivalence.py', 'tests/test_node_candidate.py', 'tests/test_scout_gpio_equivalence.py', 'tests/test_scout_gpio_build.py', 'tests/test_scout_gpio_recipe.py', '.github/workflows/firmware.yml']
   workflow_dispatch:
 
 permissions:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   node:
-    name: Quartermaster Node (ESP32-C5, C3, C6 and S3)
+    name: Coordination candidate (ESP32-C5, C3, C6 and S3)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -26,28 +26,90 @@ jobs:
           target: esp32c5
           path: firmware/quartermaster-node
           command: sh build.sh
-      - name: Package
-        run: python3 firmware/quartermaster-node/package.py --builds firmware/quartermaster-node --out build/node
+      - name: Package and validate the separate candidate
+        run: |
+          python3 firmware/quartermaster-node/package.py --builds firmware/quartermaster-node --out build/node-candidate
+          python3 tools/check_node_candidate.py standard build/node-candidate
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: quartermaster-node
-          path: build/node/
+          name: quartermaster-node-coordination-candidate
+          path: build/node-candidate/
           if-no-files-found: error
-      - name: Compare with the binaries in the repository
-        run: |
-          for f in build/node/*.bin build/node/*.json; do
-            shipped="quartermaster/assets/node/$(basename "$f")"
-            if ! cmp -s "$f" "$shipped"; then
-              echo "::warning::$(basename "$f") differs from $shipped; replace it with the build artifact before a release"
-            fi
-          done
 
   scout-gpio:
-    name: Scout Cap GPIO profile (ESP32-C5, experimental)
+    name: Bundled Scout GPIO reference reproduction
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Build and check the isolated Scout GPIO flow profile
+      - name: Check out the published source of the bundled GPIO image
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: c526b1c631475dd7970174f6cd199f37b972b22f
+          path: reference-source
+          persist-credentials: false
+      - name: Rebuild and check the bundled Scout GPIO flow profile
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
+        with:
+          esp_idf_version: v5.5.5
+          target: esp32c5
+          path: reference-source/firmware/quartermaster-node
+          command: |
+            set -eu
+            python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: cmake==4.0.3
+            export PATH="$(python -c "import cmake; print(cmake.CMAKE_BIN_DIR)"):$PATH"
+            cmake --version
+            sh build-scout-gpio-flow.sh
+      - name: Package the reference rebuild separately
+        run: python3 firmware/quartermaster-node/package.py --scout-gpio-build reference-source/firmware/quartermaster-node/build-scout-gpio-flow-c5 --out build/scout-gpio-reference
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quartermaster-scout-gpio-reference-rebuild
+          path: build/scout-gpio-reference/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quartermaster-scout-gpio-reference-build-metadata
+          retention-days: 3
+          path: |
+            reference-source/firmware/quartermaster-node/build-scout-gpio-flow-c5/quartermaster-node.elf
+            reference-source/firmware/quartermaster-node/build-scout-gpio-flow-c5/quartermaster-node.map
+            reference-source/firmware/quartermaster-node/build-scout-gpio-flow-c5/sdkconfig
+            reference-source/firmware/quartermaster-node/build-scout-gpio-flow-c5/CMakeCache.txt
+            reference-source/firmware/quartermaster-node/build-scout-gpio-flow-c5/compile_commands.json
+          if-no-files-found: error
+      - name: Verify the bundled GPIO content and diagnostic ELF identity
+        run: |
+          python3 tools/check_scout_gpio_equivalence.py \
+            --candidate-dir build/scout-gpio-reference \
+            --candidate-elf reference-source/firmware/quartermaster-node/build-scout-gpio-flow-c5/quartermaster-node.elf \
+            --candidate-config reference-source/firmware/quartermaster-node/build-scout-gpio-flow-c5/sdkconfig
+
+  scout:
+    name: Scout native USB coordination candidate (ESP32-C5)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Build and check Scout application USB and GPIO guards
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
+        with:
+          esp_idf_version: v5.5.5
+          target: esp32c5
+          path: firmware/quartermaster-node
+          command: sh build-scout.sh ../../build/scout-node-candidate
+      - name: Validate the separate Scout USB candidate
+        run: python3 tools/check_node_candidate.py scout build/scout-node-candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quartermaster-scout-node-coordination-candidate
+          path: build/scout-node-candidate/
+          if-no-files-found: error
+
+  scout-gpio-candidate:
+    name: Scout GPIO coordination candidate (ESP32-C5, experimental)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Build and check the current Scout GPIO flow candidate
         uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
         with:
           esp_idf_version: v5.5.5
@@ -59,16 +121,18 @@ jobs:
             export PATH="$(python -c "import cmake; print(cmake.CMAKE_BIN_DIR)"):$PATH"
             cmake --version
             sh build-scout-gpio-flow.sh
-      - name: Package the separate GPIO image
-        run: python3 firmware/quartermaster-node/package.py --scout-gpio-build firmware/quartermaster-node/build-scout-gpio-flow-c5 --out build/scout-gpio-node
+      - name: Package and validate the separate GPIO candidate
+        run: |
+          python3 firmware/quartermaster-node/package.py --scout-gpio-build firmware/quartermaster-node/build-scout-gpio-flow-c5 --out build/scout-gpio-candidate
+          python3 tools/check_node_candidate.py scout-gpio build/scout-gpio-candidate
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: quartermaster-scout-gpio-node
-          path: build/scout-gpio-node/
+          name: quartermaster-scout-gpio-coordination-candidate
+          path: build/scout-gpio-candidate/
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: quartermaster-scout-gpio-build-metadata
+          name: quartermaster-scout-gpio-candidate-build-metadata
           retention-days: 3
           path: |
             firmware/quartermaster-node/build-scout-gpio-flow-c5/quartermaster-node.elf
@@ -77,35 +141,3 @@ jobs:
             firmware/quartermaster-node/build-scout-gpio-flow-c5/CMakeCache.txt
             firmware/quartermaster-node/build-scout-gpio-flow-c5/compile_commands.json
           if-no-files-found: error
-      - name: Verify the bundled GPIO content and diagnostic ELF identity
-        run: |
-          python3 tools/check_scout_gpio_equivalence.py \
-            --candidate-dir build/scout-gpio-node \
-            --candidate-elf firmware/quartermaster-node/build-scout-gpio-flow-c5/quartermaster-node.elf \
-            --candidate-config firmware/quartermaster-node/build-scout-gpio-flow-c5/sdkconfig
-
-  scout:
-    name: Scout Cap native USB profile (ESP32-C5)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Build and check Scout application USB and GPIO guards
-        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
-        with:
-          esp_idf_version: v5.5.5
-          target: esp32c5
-          path: firmware/quartermaster-node
-          command: sh build-scout.sh ../../build/scout-node
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: quartermaster-scout-node
-          path: build/scout-node/
-          if-no-files-found: error
-      - name: Compare with the bundled Scout image
-        run: |
-          for f in build/scout-node/*.bin build/scout-node/*.json; do
-            shipped="quartermaster/assets/node/scout/$(basename "$f")"
-            if ! cmp -s "$f" "$shipped"; then
-              echo "::warning::$(basename "$f") differs from $shipped; replace it with the reviewed build artifact before a Scout release"
-            fi
-          done

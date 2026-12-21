@@ -759,7 +759,16 @@ def test_wardrift_mesh_batches_already_confirmed_are_not_sent_again(site, tmp_pa
     rejected = uploads.Outcome(uploads.REJECTED, "Wardrift did not confirm the nodes", sent=100)
     up.ledger.record(path.name, "wardrift", rejected, NOW)
     up.ledger.reopen(path.name)
-    assert up.ledger.entry(path.name, "wardrift") == {}
+    resumed = uploads.Ledger(up.ledger.path).entry(path.name, "wardrift")
+    assert resumed["state"] == uploads.RETRY and resumed["sent"] == 100
+    restarted = uploader(tmp_path, site)
+    assert restarted.run_pass() is False
+    resumed_bodies = [json.loads(r["body"]) for r in site.requests if r["path"] == "/v1/ingest/mesh"][4:]
+    assert [len(body["nodes"]) for body in resumed_bodies] == [100, 50]
+    assert [body["nodes"] for body in resumed_bodies] == [bodies[1]["nodes"], bodies[2]["nodes"]]
+    entry = restarted.ledger.entry(path.name, "wardrift")
+    assert entry["state"] == uploads.DONE and "sent" not in entry
+    assert entry["detail"] == "Wardrift confirmed 250 nodes; acceptance count unavailable"
 
 
 def test_mesh_files_never_go_to_wigle_and_the_uploader_sends_them_to_the_others(site, tmp_path):

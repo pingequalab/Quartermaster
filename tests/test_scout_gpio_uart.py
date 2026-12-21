@@ -222,6 +222,11 @@ def test_gpio_command_allowlist_preserves_only_scan_and_hub_controls(tmp_path):
 #include <string.h>
 '''
     source += '#include "%s"\n' % (MAIN / "proto.h").as_posix()
+    source += '#include "%s"\n' % (MAIN / "coordination.h").as_posix()
+    for signature in ("static bool hex(", "static bool decimal(", "void coord_init(",
+                      "uint32_t coord_remaining(", "bool coord_wifi_allowed(", "const char *coord_request(",
+                      "bool coord_args("):
+        source += function("coordination.c", signature)
     source += function("proto.c", "uint8_t proto_xor(")
     source += function("proto.c", "static int hexval(")
     source += function("proto.c", "proto_parse_t proto_parse(")
@@ -234,9 +239,13 @@ static bool accepts(const char *body) {
 }
 int main(void) {
     const char *good[]={"HELLO","PLAN","START","STOP","HUB","USB","PAIR","ADMIT","FORGET",
-                        "TO,001122334455,HELLO","TO,001122334455,PLAN"};
+                        "TO,001122334455,HELLO","TO,001122334455,PLAN",
+                        "COORD,0123456789abcdef,12345678,12345678,7,1000",
+                        "TO,001122334455,COORD,0123456789abcdef,12345678,12345678,7,1000"};
     const char *bad[]={"STATUS","BOOTLOADER","REBOOT","AIR","UNPAIR","LED","IDENT",
-                       "TO,001122334455,REBOOT","TO,001122334455,LED","HELLO\nSTOP"};
+                       "TO,001122334455,REBOOT","TO,001122334455,LED","HELLO\nSTOP",
+                       "COORD", "COORD,0123456789abcdef,12345678,12345678,7,4294967296",
+                       "TO,001122334455,COORD,short,12345678,12345678,7,1000"};
     for(size_t i=0;i<sizeof(good)/sizeof(good[0]);i++) assert(accepts(good[i]));
     for(size_t i=0;i<sizeof(bad)/sizeof(bad[0]);i++) assert(!accepts(bad[i]));
     assert(!scout_command_ok("#HELLO\n",7));

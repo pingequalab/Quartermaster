@@ -51,8 +51,7 @@ def test_queued_job_survives_restart_and_only_polls_its_canonical_route(tmp_path
 @pytest.mark.parametrize("aircraft", [False, True])
 def test_pending_only_pass_finishes_accepted_file_but_leaves_other_logs_untouched(tmp_path, monkeypatch, aircraft):
     path, key_path = setup_upload(tmp_path, aircraft)
-    later = make_log(tmp_path / "logs", name="quartermaster_20261119-110640.wigle.csv")
-    before = path.read_bytes(), later.read_bytes()
+    before = path.read_bytes()
     requests = []
     monkeypatch.setattr(uploads, "WDGWARS_AIRCRAFT_BATCH", 1)
 
@@ -68,6 +67,10 @@ def test_pending_only_pass_finishes_accepted_file_but_leaves_other_logs_untouche
     monkeypatch.setattr(uploads, "_request", request)
     up = uploads.Uploader(tmp_path, {"auto_upload": False}, accounts_path=key_path)
     assert up.run_pass() is True
+    # A processing receipt must not grant permission for a subsequently saved file.
+    # The initial unrestricted pass is allowed to send every file already present.
+    later = make_log(tmp_path / "logs", name="quartermaster_20261119-110640.wigle.csv")
+    before = before, later.read_bytes()
     restarted = uploads.Uploader(tmp_path, {"auto_upload": False}, accounts_path=key_path)
     assert restarted.run_pass(pending_only=True) is False
     assert [item[0] for item in requests] == (["POST", "GET", "POST"] if aircraft else ["POST", "GET"])
@@ -155,7 +158,7 @@ def test_failed_processing_is_visible_and_keeps_original_file(tmp_path, monkeypa
 
 def test_unsaved_queued_job_pauses_requests_until_storage_recovers(tmp_path, monkeypatch):
     path, key_path = setup_upload(tmp_path)
-    requests, failing = [], [True]
+    requests, failing = [], [False]
     replace = os.replace
 
     def save(source, target):
@@ -166,6 +169,11 @@ def test_unsaved_queued_job_pauses_requests_until_storage_recovers(tmp_path, mon
     def request(method, url, headers, parts=(), **kwargs):
         requests.append(method)
         if method == "POST":
+            info = path.stat()
+            bound = uploads.Ledger(tmp_path / "uploads.json").entry(path.name, "wdgwars")
+            assert bound["source"] == {"size": info.st_size, "mtime_ns": info.st_mtime_ns}
+            assert "job" not in bound
+            failing[0] = True  # Lose the queued-job receipt save, not the pre-send binding.
             return 202, b'{"ok":true,"job_id":7}'
         assert uploads.Ledger(tmp_path / "uploads.json").entry(path.name, "wdgwars")["job"] == 7
         return reply({"ok": True, "status": "done", "result": {}})
@@ -182,6 +190,7 @@ def test_unsaved_queued_job_pauses_requests_until_storage_recovers(tmp_path, mon
 @pytest.mark.parametrize("aircraft", [False, True])
 def test_old_queued_success_is_migrated_and_polled_without_resubmitting(tmp_path, monkeypatch, aircraft):
     path, key_path = setup_upload(tmp_path, aircraft)
+    before = path.read_bytes()
     ledger_path = tmp_path / "uploads.json"
     old = {path.name: {"wdgwars": {"state": uploads.DONE, "detail": "WDGWars has it (job 77)", "ref": "77"}}}
     ledger_path.write_text(json.dumps(old))
@@ -198,7 +207,15 @@ def test_old_queued_success_is_migrated_and_polled_without_resubmitting(tmp_path
     up = uploads.Uploader(tmp_path, {}, accounts_path=key_path)
     assert up.ledger.unsaved and up.run_pass() is True
     up = uploads.Uploader(tmp_path, {}, accounts_path=key_path)
-    assert up.run_pass() is False and up.ledger.state(path.name, "wdgwars") == uploads.DONE
+    assert up.run_pass() is False
+    entry = up.ledger.entry(path.name, "wdgwars")
+    if aircraft:
+        assert entry["state"] == uploads.REJECTED and entry["review"] is True
+        assert entry["job"] == 77 and entry["job_result"] == uploads.DONE
+        assert "source" not in entry and "Batch history needs review" in entry["detail"]
+    else:
+        assert entry["state"] == uploads.DONE and "job" not in entry
+    assert up.run_pass() is False and path.read_bytes() == before
     assert requests == [("GET", uploads.ENDPOINTS["wdgwars"] + "/api/v2/upload-job/77")] * 2
 
 

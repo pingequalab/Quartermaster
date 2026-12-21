@@ -82,6 +82,9 @@ static const char *board = "stamp-c5", *stored_cc = "01";
 static unsigned psram_mb, led_pins;
 static int hub_ready, air_ready, scan_ready, hello_queued, command_runs;
 static int usb_calls, uart_calls, gpio_calls, led_calls, button_calls, tasks;
+static uint32_t coordination;
+static uint32_t esp_random(void) {return 17;}
+static void coord_init(uint32_t *state, uint32_t boot) {*state = boot;}
 static esp_err_t nvs_flash_init(void) {return ESP_OK;}
 static void nvs_flash_erase(void) {}
 static void identify(void) {}
@@ -128,6 +131,7 @@ static void uplink_hello(void) {assert(scan_ready && !receiver); hello_queued = 
 int main(void) {
     app_main();
     assert(command_runs == 1 && tasks == 2 && usb_calls == 1);
+    assert(coordination == 17);
     assert(uart_calls == (NODE_SCOUT_BOARD ? 0 : 3));
     assert(gpio_calls == !NODE_SCOUT_BOARD && led_calls == !NODE_SCOUT_BOARD && button_calls == !NODE_SCOUT_BOARD);
     assert(NODE_SCOUT_BOARD ? led_pins == 0 : led_pins != 0);

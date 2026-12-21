@@ -62,6 +62,8 @@ DIY = ("menu", "wardrive", "actions", "stop", "stop-no-save", "alert", "hardware
        "jcmk-pairing", "jcmk-node", "nodes", "node-detail", "flashing", "flashed", "pairing",
        "settings-monitor", "settings-monitor-debug", "settings-no-gps", "settings-no-gps-options",
        "performance", "diagnostics", "diagnostics-audio", "radio-assignments", "radio-bands",
+       "settings-coordinated", "coordinated-options", "hardware-coordinated", "coordinated-waiting",
+       "performance-coordinated",
        "radio-bluetooth", "logs-aircraft", "logs-mesh-filter")
 NODE_SECONDS = 754
 # What the three sites answer for the pictures of the Stats screens, and how much each main number grew in a week.
@@ -418,6 +420,144 @@ def radio_assignment_screens(app, shot):
         app.hw.adapters, app.hw.bluetooth = adapters, bluetooth
 
 
+def coordinated_screens(app, shot):
+    """Synthetic two-USB role states; no scanner, ownership or device is started."""
+    from quartermaster.system.language import message as ui_message
+    from quartermaster.ui.screens.performance import DrivePerformance
+    depth = len(app.stack)
+    options = {key: app.cfg.get(key) for key in
+               ("wifi_channel_priority", "deep_scan", "direct_scan", "radio_tuning")}
+    state, radio_status, priority_status = app.recon.state, app.recon.radio_status, app.recon._channel_priority_status
+    adapters = app.hw.adapters
+    try:
+        app.cfg.update(wifi_channel_priority="coordinated", deep_scan=False, direct_scan=False, radio_tuning=False)
+        page = screens.Settings()
+        page.index = next(i for i, row in enumerate(page.items) if row[0] == "wifi_channel_priority")
+        app.push(page)
+        shot("settings-coordinated")
+        _, label, choices, _ = page.items[page.index]
+        app.push(screens.Picker(label, [(value, text, "") for value, text in choices], "coordinated", lambda _: None))
+        shot("coordinated-options")
+        app.pop()
+        app.pop()
+        app.hw.adapters = [dict(ADAPTERS[0]), dict(ADAPTERS[0], interface="wlan2", phy="phy2"), ADAPTERS[-1]]
+        current = {"policy": "shared", "visit_mode": "coordinated", "state": "active", "phase": "shared",
+                   "generation": 3, "participant_count": 2, "fixed_participant_count": 1,
+                   "independent_participant_count": 0, "uncovered_channels": 0,
+                   "priority_usb_participant_count": 1, "full_usb_participant_count": 1}
+        app.recon.state = "running"
+        app.recon.radio_status = lambda: [dict(interface=adapter["interface"], bands=adapter["bands"], sweeps=12,
+                active_bands=adapter["bands"], active_policy="selected-bands" if index < 2 else "auto")
+                for index, adapter in enumerate(app.hw.adapters)]
+        app.recon._channel_priority_status = lambda: current
+        page = screens.Hardware()
+        app.push(page)
+        page.top = next(i for i, row in enumerate(page.cards(app)) if row["title"].startswith("Channel priority"))
+        shot("hardware-coordinated")
+        current.update(state="pending", phase="expanding", priority_usb_participant_count=0, full_usb_participant_count=0)
+        shot("coordinated-waiting")
+        app.pop()
+        current.update(state="active", phase="shared", priority_usb_participant_count=1, full_usb_participant_count=1)
+        app.recon.state = state
+        page = DrivePerformance(app.root / "logs" / "sample-coordinated.performance.json")
+        page.found = {"seconds": 180, "channel_priority": current}
+        app.push(page)
+        canvas = gfx.Canvas()
+        if app.square:
+            lines = []
+            for label, value, *_ in page.rows(app):
+                line = ui_message("%s: %s") % (label, value) if label else value
+                lines += canvas.wrap(line, app.square.size - 10, app.square.small)
+            page.top = lines.index(str(ui_message("Channel priority")))
+        else:
+            page.top = next(i for i, row in enumerate(page.layout(canvas, app))
+                            if row[1] == str(ui_message("Channel priority")))
+        shot("performance-coordinated")
+    finally:
+        while len(app.stack) > depth:
+            app.pop()
+        app.cfg.update(options)
+        app.hw.adapters = adapters
+        app.recon.state, app.recon.radio_status, app.recon._channel_priority_status = state, radio_status, priority_status
+
+
+def shared_screens(app, shot):
+    """Read-only sample handovers. No scan, helper lease or node command is issued."""
+    depth = len(app.stack)
+    options = {key: app.cfg.get(key) for key in
+               ("wifi_channel_priority", "deep_scan", "direct_scan", "radio_tuning")}
+    state, radio_status, priority_status = app.recon.state, app.recon.radio_status, app.recon._channel_priority_status
+    adapters = app.hw.adapters
+    current = {"policy": "shared", "visit_mode": "auto", "state": "pending", "phase": "preparing", "generation": 3,
+               "participant_count": 2, "usb_participant_count": 2, "node_participant_count": 0,
+               "fixed_participant_count": 1, "uncovered_channels": 0, "independent_participant_count": 0}
+    try:
+        app.cfg.update(wifi_channel_priority="auto", deep_scan=False, direct_scan=False, radio_tuning=False)
+        app.hw.adapters = [dict(ADAPTERS[0]), dict(ADAPTERS[0], interface="wlan2", phy="phy2"),
+                           dict(ADAPTERS[-1])]
+        app.recon.state = "running"
+
+        def sample_radios():
+            shared = current["state"] == "active" and current["phase"] == "shared"
+            pending = current["phase"] in ("preparing", "recovering", "restoring")
+            return [dict(interface=adapter["interface"], bands=adapter["bands"], sweeps=12,
+                         active_bands=(["5", "6"] if index < 2 else ["2.4"]) if shared else adapter["bands"],
+                         active_policy="selected-bands" if shared and index < 2 else
+                                       "shared-pending" if pending and index < 2 else "auto")
+                    for index, adapter in enumerate(app.hw.adapters)]
+
+        app.recon.radio_status = sample_radios
+        app.recon._channel_priority_status = lambda: current
+        page = screens.Hardware()
+        app.push(page)
+        page.top = next(i for i, row in enumerate(page.cards(app)) if row["title"] == "Channel priority")
+        shot("shared-preparing")
+        current.update(state="active", phase="shared")
+        shot("shared-active")
+        current.update(state="pending", phase="recovering", recovering_participant_count=1)
+        shot("shared-reassigning")
+        current.update(state="active", phase="shared", uncovered_channels=12, recovering_participant_count=0)
+        shot("shared-degraded")
+        current["uncovered_channels"] = 0
+        current.update(state="failed", phase="restoring", ordinary_restored=False,
+                       failure_phase="scan", failure_category="buffers")
+        shot("shared-recovering")
+        current.update(phase="ordinary", ordinary_restored=True)
+        shot("shared-fallback")
+    finally:
+        while len(app.stack) > depth:
+            app.pop()
+        app.cfg.update(options)
+        app.hw.adapters = adapters
+        app.recon.state, app.recon.radio_status, app.recon._channel_priority_status = state, radio_status, priority_status
+
+
+def shared_previews(root, out, theme="dark"):
+    """Write native-size samples separately; never replace an existing picture."""
+    written = []
+    for profile, size in (("cardputer", None), *HATS):
+        home = root / profile
+        home.mkdir(parents=True, exist_ok=True)
+        folder = out / "shared" / ("cardputer" if size is None else "diy-%d" % size)
+        folder.mkdir(parents=True, exist_ok=True)
+        app = build(home, None if size is None else Hat(profile, size), theme=theme)
+        if size is not None:
+            app.hw.battery = None
+
+        def shot(name):
+            picture = steady(app)
+            path = folder / (name + ".png")
+            with path.open("xb") as stream:
+                picture.save(stream, format="PNG")
+            written.append(path)
+
+        try:
+            shared_screens(app, shot)
+        finally:
+            app.shutdown()
+    return written
+
+
 def scout_status_pages(app, shot):
     """Sample status only: rendering these pages never calls the GPIO backend."""
     if not app.cardputer:
@@ -713,6 +853,7 @@ def diy(root):
         app.open("Settings")
         shot("settings")
         radio_assignment_screens(app, shot)
+        coordinated_screens(app, shot)
         performance_screens(app, shot)
         app.open("Logs")
         shot("logs")
@@ -1165,14 +1306,24 @@ def main():
                         help="also write both Waveshare HAT screens as waveshare-preview.png")
     parser.add_argument("--diy", action="store_true",
                         help="write only the pictures of the DIY screens, in diy/128 and diy/240 under --out")
+    parser.add_argument("--shared", action="store_true",
+                        help="write separate native-size shared-channel samples for Cardputer and both DIY displays")
     parser.add_argument("--theme", default="dark", choices=sorted(gfx.THEMES), help="the theme the screens are in")
     args = parser.parse_args()
-    if args.diy and not features.check("raqm"):
+    if args.shared and (args.diy or args.hats or args.gif):
+        parser.error("--shared must be used separately from --diy, --hats and --gif")
+    if (args.diy or args.shared) and not features.check("raqm"):
         sys.exit(NO_RAQM + " Install libraqm0 and libfribidi0 first.")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="quartermaster-shots-"))
     scale = args.scale
+    if args.shared:
+        os.environ["TZ"] = "UTC"
+        time.tzset()
+        written = shared_previews(root, out, args.theme)
+        print("%d native-size shared-channel pictures in %s" % (len(written), out / "shared"))
+        return
     if args.diy:
         os.environ["TZ"] = "UTC"
         time.tzset()
@@ -1275,6 +1426,7 @@ def tour(app, root, shot):
     press(app, "ESC", "ESC", "ESC", "H")
     shot("hardware")
     radio_assignment_screens(app, shot)
+    coordinated_screens(app, shot)
     press(app, "ESC", "S")
     shot("settings")
     performance_screens(app, shot)
