@@ -137,6 +137,14 @@ Quartermaster closed when recording acceptance. The existing top-port power
 control must already be in its reviewed state; the migration tool will not
 change it to satisfy a check.
 
+On the reviewed `leds-gpio` driver, a binary control can read `255` for ON even
+when `max_brightness` is `1`. The check verifies the bound driver, binary range
+and inactive trigger before accepting either `1` or `255` as ON. The header
+USB mux must read OFF (`0`) and the power control must read ON. Do not rewrite
+brightness simply to make an ON value read `1`; the tool deliberately performs
+no such normalization. An unknown driver, active trigger or unexpected value
+stops acceptance.
+
 ```sh
 sudo python3 scout_companion_migrate.py --accept-trial detached \
   --confirm-physical-checks

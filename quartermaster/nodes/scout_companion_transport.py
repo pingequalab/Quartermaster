@@ -36,6 +36,27 @@ def _require(value, message):
         raise OSError(message)
 
 
+def _gpio_led_on(root, name):
+    """Read a verified binary GPIO switch; never normalize it by writing.
+
+    Raspberry Pi's leds-gpio brightness_get reports LED_FULL (255) for a
+    high output even though max_brightness is 1. Both 1 and 255 mean ON,
+    but that interpretation is not safe for an unknown or PWM LED driver.
+    """
+    control = root / "sys/class/leds" / name
+    driver = control / "device/driver"
+    expected = root / "sys/bus/platform/drivers/leds-gpio"
+    _require(driver.is_symlink() and expected.is_dir() and driver.resolve(strict=True) == expected.resolve(strict=True),
+             "Top connector GPIO switch driver is not verified")
+    _require((control / "max_brightness").read_text().strip() == "1",
+             "Top connector GPIO switch is not binary")
+    active = [item for item in (control / "trigger").read_text().split() if item.startswith("[") or item.endswith("]")]
+    _require(active == ["[none]"], "Top connector GPIO switch has an active or unknown trigger")
+    value = (control / "brightness").read_text().strip()
+    _require(value in ("0", "1", "255"), "Top connector GPIO switch state is not verified")
+    return value != "0"
+
+
 def preflight(*, cardputer=False, root=Path("/")):
     """Read-only checks before mapping GPIO. Never resolve a conflict by force."""
     _require(cardputer is True and os.name == "posix", "CardputerZero only")
@@ -43,10 +64,9 @@ def preflight(*, cardputer=False, root=Path("/")):
     dt = root / "proc/device-tree"
     _require((dt / "model").read_bytes() == b"Raspberry Pi Compute Module 0 Rev 1.0\0",
              "CardputerZero model not verified")
-    control = root / "sys/class/leds"
-    _require((control / "ext_usb_gpio_fun/brightness").read_text().strip() == "0",
+    _require(not _gpio_led_on(root, "ext_usb_gpio_fun"),
              "Top connector USB mux must already be disabled")
-    _require((control / "ext_5v_out/brightness").read_text().strip() == "1",
+    _require(_gpio_led_on(root, "ext_5v_out"),
              "Scout power is off")
     _require(not list((root / "dev").glob("ttyRFU*")), "FLOW2 UART still owns the Scout pins")
     modules = (root / "proc/modules").read_text()

@@ -13,6 +13,7 @@ import pytest
 
 from tools import scout_companion_migrate as migration
 from tools import scout_companion_setup as approval
+from quartermaster.nodes import scout_companion_transport as transport
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux atomic boot-file transactions")
 setup, trial = migration.setup, migration.trial
@@ -96,6 +97,51 @@ def verified(host):
 def snapshot(host):
     return {path.relative_to(host.paths.root).as_posix(): (path.read_bytes(), path.stat().st_mode & 0o777)
             for path in host.paths.root.rglob("*") if path.is_file()}
+
+
+def real_switch_preflight(host, monkeypatch, power):
+    """Use the same transport guard as trial acceptance and normal operation."""
+    monkeypatch.setitem(sys.modules, "quartermaster.nodes.scout_companion_transport", transport)
+    driver = host.paths.at("/sys/bus/platform/drivers/leds-gpio")
+    driver.mkdir(parents=True)
+    for name, level in (("ext_usb_gpio_fun", b"0\n"), ("ext_5v_out", power)):
+        control = host.paths.at("/sys/class/leds") / name
+        host.put(control / "brightness", level)
+        host.put(control / "max_brightness", b"1\n")
+        host.put(control / "trigger", b"[none] timer\n")
+        (control / "device").mkdir()
+        (control / "device/driver").symlink_to(driver, target_is_directory=True)
+    for path, value in (
+        ("/proc/device-tree/soc/gpio@7e200000/spi0_cs_pins/brcm,pins", b"\0\0\0\x08"),
+        ("/proc/device-tree/soc/spi@7e204000/spidev@1/status", b"disabled\0"),
+        ("/proc/device-tree/gpio-spi-cs/status", b"disabled\0"),
+    ):
+        host.put(host.paths.at(path), value)
+
+
+@pytest.mark.parametrize("power", [b"1\n", b"255\n"])
+def test_trial_and_normal_acceptance_share_binary_power_readback_guard(host, monkeypatch, power):
+    real_switch_preflight(host, monkeypatch, power)
+    before = snapshot(host)
+    verified(host)
+    assert migration.approval_ready(host.paths)["image_sha256"] == setup.sha(host.image.read_bytes())
+    assert all(snapshot(host)[path] == value for path, value in before.items()
+               if path.startswith("sys/") or path.startswith("home/"))
+    assert host.paths.at("/sys/class/leds/ext_5v_out/brightness").read_bytes() == power
+
+
+@pytest.mark.parametrize("field,value", [("brightness", b"0"), ("max_brightness", b"255"),
+                                         ("trigger", b"none [timer]")])
+def test_trial_rejects_off_or_unverified_power_before_recording_acceptance(host, monkeypatch, field, value):
+    real_switch_preflight(host, monkeypatch, b"255\n")
+    stage(host)
+    boot(host)
+    host.put(host.paths.at("/sys/class/leds/ext_5v_out") / field, value)
+    before = snapshot(host)
+    with pytest.raises(OSError):
+        migration.accept_trial(host.paths, seated=False, confirmed=True)
+    assert snapshot(host) == before
+    assert migration.load(host.paths)[0]["state"] == "staged"
 
 
 def test_check_and_cli_default_are_read_only(host, monkeypatch):

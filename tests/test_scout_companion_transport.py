@@ -38,6 +38,14 @@ def fixture_root(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
     (tmp_path / "dev").mkdir()
+    driver = tmp_path / "sys/bus/platform/drivers/leds-gpio"
+    driver.mkdir(parents=True)
+    for name in ("ext_usb_gpio_fun", "ext_5v_out"):
+        control = tmp_path / "sys/class/leds" / name
+        (control / "device").mkdir()
+        (control / "device/driver").symlink_to(driver, target_is_directory=True)
+        (control / "max_brightness").write_text("1\n")
+        (control / "trigger").write_text("[none] timer heartbeat\n")
     return tmp_path
 
 
@@ -56,9 +64,56 @@ def test_readonly_preflight_requires_cardputer_and_retains_all_files(tmp_path, p
     assert before == {str(p): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+@pytest.mark.parametrize("value", [b"1\n", b"255\n"])
+def test_gpio_led_driver_on_readback_is_accepted_without_normalization(tmp_path, posix, value):
+    root = fixture_root(tmp_path)
+    power = root / "sys/class/leds/ext_5v_out/brightness"
+    power.write_bytes(value)
+    before = {str(p): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    assert transport.preflight(cardputer=True, root=root)["gps_untouched"]
+    assert before == {str(p): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("name", ["ext_usb_gpio_fun", "ext_5v_out"])
+@pytest.mark.parametrize("field,value", [
+    ("max_brightness", "255"), ("max_brightness", "0"), ("max_brightness", None),
+    ("trigger", "none [timer]"), ("trigger", "[none] [timer]"), ("trigger", "none"), ("trigger", None),
+    ("brightness", "2"), ("brightness", "-1"), ("brightness", "on"), ("brightness", ""),
+    ("brightness", None),
+])
+def test_both_header_switches_reject_unknown_pwm_or_triggered_states(tmp_path, posix, name, field, value):
+    root = fixture_root(tmp_path)
+    path = root / "sys/class/leds" / name / field
+    if value is None:
+        path.unlink()
+    else:
+        path.write_text(value)
+    with pytest.raises(OSError):
+        transport.preflight(cardputer=True, root=root)
+
+
+@pytest.mark.parametrize("name", ["ext_usb_gpio_fun", "ext_5v_out"])
+@pytest.mark.parametrize("kind", ["missing", "other", "directory", "dangling"])
+def test_header_switch_driver_must_be_bound_gpio_leds(tmp_path, posix, name, kind):
+    root = fixture_root(tmp_path)
+    path = root / "sys/class/leds" / name / "device/driver"
+    path.unlink()
+    if kind == "other":
+        other = root / "sys/bus/platform/drivers/leds-pwm"
+        other.mkdir()
+        path.symlink_to(other, target_is_directory=True)
+    elif kind == "directory":
+        path.mkdir()
+    elif kind == "dangling":
+        path.symlink_to(root / "absent-driver", target_is_directory=True)
+    with pytest.raises(OSError):
+        transport.preflight(cardputer=True, root=root)
+
+
 @pytest.mark.parametrize("name,value", [
     ("proc/device-tree/model", b"Raspberry Pi Zero 2 W Rev 1.0\0"),
     ("sys/class/leds/ext_usb_gpio_fun/brightness", b"1"),
+    ("sys/class/leds/ext_usb_gpio_fun/brightness", b"255"),
     ("sys/class/leds/ext_5v_out/brightness", b"0"),
     ("proc/modules", b"rpi_fw_uart 1 0 - Live 0\n"),
     ("proc/device-tree/soc/gpio@7e200000/spi0_cs_pins/brcm,pins", b"\0\0\0\x07"),

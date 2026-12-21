@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.12~rc6
+
+- Correct the Companion GPIO preflight for the reviewed CardputerZero kernel: its binary `leds-gpio` controls can report ON as `255` even with `max_brightness=1`. Verify the bound driver, binary range and inactive trigger before interpreting `1` or `255` as ON. The header mux must still be OFF and Scout power must be ON. Unknown states fail the check; it never rewrites power or mux values.
+- Apply the same read-only check to runtime connections, trial acceptance and normal-boot verification. Preserve RC5's firmware references, observation timing, migration ownership and rollback requirements. Installation does not migrate the host, flash Scout or change saved settings.
+
 ## 1.5.12~rc5
 
 - **Companion observation timing candidate.** Add negotiated source-clock samples and atomic Wi-Fi observation intervals for Pingequa Companion scanners and compatible native wireless leaves. Queue delay is included in the host's conservative historical-GPS placement checks. Stale sessions are rejected; insufficient timing evidence remains unplaced. Clock requests are bounded and independent of channel-ownership receipts. BLE and legacy leaf records do not gain timing evidence from the extension.
