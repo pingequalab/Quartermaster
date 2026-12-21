@@ -2,7 +2,7 @@
 
 All three Channel priority modes use the shared allocation runtime. The common layer assigns legal,
 user-enabled channel shares; visit mode controls requests within those shares. It does not grant another
-radio's channels or bypass ownership checks. This local candidate has not established a physical speed
+radio's channels or bypass ownership checks. This feature has not established a physical speed
 or network-yield improvement.
 
 ## Configuration and migration
@@ -20,8 +20,9 @@ schema and validation. Activity settings remain locked through GPS wait, recordi
 
 Native nodes continue their full assigned plans. Supported native wireless leaves participate only with
 fresh `coord1` receipts through a hub that also advertises that capability. Older and third-party wireless
-nodes retain independent operation and are reported separately. Monitor, Direct scans and Radio tuning retain their separate
-owners; exact coordination does not silently disable them.
+nodes retain independent operation and are reported separately. Monitor and Direct scans retain their
+separate owners; exact coordination does not silently disable them. Radio tuning uses the same exclusive
+owner as shared USB scanning and records its restoration state in that lease.
 
 ## Common safety boundaries
 

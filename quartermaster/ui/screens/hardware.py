@@ -452,7 +452,14 @@ class Hardware(Screen):
     def node_card(node):
         if node["wireless"] and not node["port"]:
             return Hardware.wireless_card(node)
-        card = {"tag": "NODE", "color": GOLD, "title": "%s  %s" % (node["name"], board_name(node))}
+        title = node["name"]
+        label = board_name(node) if node["connected"] or node.get("board") else ""
+        if label and not re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", title, re.IGNORECASE):
+            title += "  " + label
+        saved_offline = node.get("configured") and not node["connected"]
+        card = {"tag": "NODE", "color": GOLD, "title": title}
+        if saved_offline:
+            card["right"] = ui_message("Saved")
         if node["hub"] and node["connected"] and not node["error"] and not node["updating"]:
             count = plural(node["wireless_nodes"], ui_message("wireless node"))
             card.update(tag="HUB", detail=ui_message("Hub for %s. It does not scan.") % count, right=ui_message("firmware ") + node["firmware"])
@@ -465,7 +472,8 @@ class Hardware(Screen):
             card.update(color=color, detail=ui_message("Connection interrupted") if interrupted else
                         ui_message("Disconnected"), detail_color=color)
         elif not node["connected"]:
-            card.update(color=FAINT, detail=ui_message("Not plugged in"), detail_color=FAINT)
+            card.update(color=FAINT, detail=ui_message("Disconnected") if saved_offline else
+                        ui_message("Not plugged in"), detail_color=FAINT)
         elif node["error"]:
             card.update(color=AMBER, edge=AMBER, detail=node["error"], detail_color=AMBER)
         elif node["in_use"]:

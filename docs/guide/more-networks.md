@@ -25,7 +25,7 @@ For 6 GHz you need a Wi-Fi 6E adapter (MT7921AU or MT7925U). See [Wi-Fi adapters
 ## How fast an adapter scans
 
 A scan request is limited by the adapter's enabled channels. Its duration depends on the driver,
-firmware, regulatory settings and connection state. In this candidate, Channel priority **Auto** gives
+firmware, regulatory settings and connection state. From 1.5.12, Channel priority **Auto** gives
 eligible participants exact shares and requests full sweeps of those shares. The built-in radio and
 independent fallback paths retain their ordinary scan requests. With **Pause between sweeps** set to
 **None**, Quartermaster adds no configured pause between successful scans:
@@ -101,7 +101,7 @@ USB adapters start their own scans through the radio helper instead of through N
 
 ### Radio tuning
 
-During a wardrive, power saving goes off on USB adapters, and their transmit power goes up to the limit your country allows, as Linux reports it. Both are put back when the wardrive ends. Power saving can make an adapter doze between scans. The install also keeps some devices from going to sleep while they are plugged in: the 7 adapters that can listen, u-blox GPS receivers and nodes on the ESP32's own USB port. See [the radio helper](deep-scan.md#the-radio-helper).
+During a wardrive, eligible USB adapters can have power saving disabled and their transmit-power limit set to what Linux permits. Power saving can make an adapter doze between scans. With shared scans, the same scan owner applies tuning and records the previous power-save state. Cleanup restores that state and returns transmit-power policy to automatic; it cannot reconstruct an unknown previous manual transmit-power policy. Tuning that cannot be applied or safely restored is reported instead of being treated as successful. The install also keeps some devices from going to sleep while they are plugged in: the 7 adapters that can listen, u-blox GPS receivers and nodes on the ESP32's own USB port. See [the radio helper](deep-scan.md#the-radio-helper).
 
 ## Legal limits
 

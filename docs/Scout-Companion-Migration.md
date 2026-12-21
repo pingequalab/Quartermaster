@@ -1,5 +1,13 @@
 # CardputerZero Companion boot migration
 
+**Engineering evaluation only for this release.** The application package
+contains the Python SYNC-2W candidate, but not the timing-qualified native
+runtime and constrained worker launcher. The distributed Python path has not
+passed equivalent sustained-traffic acceptance. A successful boot trial or
+approval does not supply those runtime components. Keep working FLOW2
+installations on FLOW2; do not begin this migration using the package and
+Companion firmware alone. See the [Companion runtime status](Scout-Companion.md).
+
 This is an opt-in migration for the reviewed CardputerZero CM0 image. Installing
 Quartermaster does not perform it. It replaces the host ownership of the Scout
 C5 connection, not the GPS connection or the application settings. It is not a

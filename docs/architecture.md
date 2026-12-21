@@ -49,7 +49,7 @@ flowchart LR
 | Process | Started by | Why it is separate |
 | --- | --- | --- |
 | `quartermaster` | The CardputerZero launcher, or `quartermaster@<user>.service` on a DIY Pi | The app: UI, scanning, logging, uploads |
-| Radio helper (`packaging/radiod.py`) | systemd socket activation, as a dynamic user | The only privileged code: monitor interfaces, direct scans, radio tuning and the 6 GHz node modes. Whatever a connection changed is put back when it closes, so an app crash never leaves an adapter in monitor mode |
+| Radio helper (`packaging/radiod.py`) | systemd socket activation, as a dynamic user | Privileged radio operations: monitor interfaces, managed scan reservations, direct scans, radio tuning and the 6 GHz node modes. Cleanup restores the changes it owns; unconfirmed restoration remains journaled for recovery instead of being reported as complete |
 | Deep scan frame reader (`radio.monitor.run`) | `multiprocessing` with the `spawn` context | Parsing 802.11 frames is CPU-bound; a process of its own keeps the screen and the managed scans smooth |
 | USB connection worker (`radio.autoconnect`) | Wardrive, or shared/explicit USB scanning in Recon, as the app user | Temporarily pauses NetworkManager device auto-connect on eligible disconnected USB scanners; restores its changes on normal stop or loss of the app's socket. It never changes saved connection profiles or scan requests |
 | Managed scan worker (`radio.managed_scan`) | A shared-channel or explicitly restricted USB scan worker, as the app user | Owns one temporary NetworkManager Managed lease and the matching exclusive helper session. Orders scan completion, helper cleanup and management restoration, with a private recovery journal |
@@ -80,8 +80,9 @@ can remove duplicate work from other participants without taking control of its 
 hardware alone requires no USB lease or history read. Supported native wireless leaves use correlated
 `coord1` receipts through a compatible hub; `nodes.coordination` fences their plan, recording, hub and leaf
 incarnations and bounds the Wi-Fi lease. Legacy and third-party wireless nodes retain independent scanning.
-Neither hub traffic nor an observation alone is replacement-coverage evidence. Monitor, direct-scan and tuning modes keep
-their existing owners and bypass exact sharing rather than being disabled. Physical capability reports
+Neither hub traffic nor an observation alone is replacement-coverage evidence. Monitor and direct-scan modes keep
+their existing owners and bypass exact sharing rather than being disabled. Radio tuning uses the same
+exclusive owner as a shared scan, with a nested restoration record and no competing tuning lease. Physical capability reports
 are never rewritten. LoRa-only recordings do not construct a Wi-Fi coordinator.
 
 Explicit preferences follow stable hardware identity through `system.radio_choices`. They constrain

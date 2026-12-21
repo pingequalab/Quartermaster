@@ -56,8 +56,8 @@ Older automatic 5/6 GHz restriction records are still restored before an affecte
 Current deliberate band selections remain hard limits during qualification, assignment and recovery.
 Native wireless nodes join the allocation only with matching `coord1` hub/leaf firmware and fresh
 end-to-end plan receipts. Unsupported and older receivers retain independent operation and are reported
-separately; no automatic firmware update occurs. Monitor, Direct scans
-and Radio tuning keep their existing owners rather than being silently disabled. GPS and Bluetooth
+separately; no automatic firmware update occurs. Monitor and Direct scans keep their existing owners rather than being silently disabled. Radio tuning
+uses the shared USB scan owner and is restored with that lease. GPS and Bluetooth
 retain their existing roles. See [visit modes and coverage limits](channel-priority.md).
 
 The **Hardware** screen shows each Wi-Fi adapter and its current scan status. For an explicit selection, requested bands are shown as a

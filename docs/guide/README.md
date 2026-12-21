@@ -1,7 +1,6 @@
 # Quartermaster user guide
 
-This guide covers Quartermaster 1.5.12~rc7 on the M5Stack CardputerZero and the shared application features. This is a local test candidate, not a published stable store update. Interface translations and the native HackRF receiver are optional previews with their own acceptance limits.
-It adds optional [exact channel sharing](../design/shared-channels.md), automatic recovery of verified Scout sessions and [one-action saved upload batches](uploads.md). Saved settings and ordinary automatic scanning are retained, and USB monitor mode remains Off by default. The [HackRF host-tools guide](hackrf-host-tools.md) covers the optional One and Pro setup separately. The [Scout GPIO guide](../Scout-GPIO-Flow.md) explains connection recovery and remaining long-duration limits.
+This guide covers Quartermaster 1.5.12 on the M5Stack CardputerZero and the shared application features. It adds [coordinated channel assignments](channel-priority.md) to every normal Channel priority mode, bounded recovery of verified Scout sessions, and [one-action saved upload batches](uploads.md). Saved preferences are preserved, while Auto now shares work between eligible radios. USB monitor mode remains Off by default. Interface translations and the native HackRF receiver retain their separate acceptance limits. The [HackRF host-tools guide](hackrf-host-tools.md) covers One and Pro setup. The [Scout GPIO guide](../Scout-GPIO-Flow.md) covers the existing FLOW2 path; the separate [Pingequa Companion path](../Scout-Companion.md) remains experimental and is not an automatic migration.
 Its screenshots use rendered sample data. The installation pages link to the platform-specific downloads.
 CardputerZero and Waveshare DIY have separate packages and downloads. The DIY images remain marked
 **Pre-release** while physical image acceptance continues. Scout Cap support is experimental and specific to CardputerZero.
@@ -65,8 +64,8 @@ Both versions are Quartermaster, made from the same code. They run on different 
 | Device | The M5Stack CardputerZero, with its 320×170 screen and its keyboard | A Raspberry Pi Zero W or WH, Zero 2 W or WH, 3B, 3B+ or 4B, with a Waveshare 1.44inch LCD HAT (128×128) or a Waveshare 1.3inch LCD HAT (240×240) |
 | Controls | The keys of the Cardputer | The joystick and the buttons **K1**, **K2** and **K3** on the HAT, or a USB keyboard |
 | How to install | From the CardputerZero AppStore (share code **WARD**), or with the one command in [Install and update](install.md) | With a ready SD card image for your HAT, or with the Pi package. See [Install and update](install.md#on-a-diy-raspberry-pi). |
-| Package | `quartermaster`, downloaded as `quartermaster.deb` | `quartermaster-pi`, downloaded as `quartermaster-pi_1.5.11_all.deb` |
-| Releases on GitHub | Stable tags start with `v`. The newest stable build has GitHub's **Latest** badge. Previews are marked **Pre-release**. | Their tags start with `pi-v`, such as [pi-v1.5.11](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.11), and their names end in "for Raspberry Pi". They never have the **Latest** badge. |
+| Package | `quartermaster`, downloaded as `quartermaster.deb` | `quartermaster-pi`, downloaded as `quartermaster-pi_1.5.12_all.deb` |
+| Releases on GitHub | Stable tags start with `v`. The newest stable build has GitHub's **Latest** badge. Previews are marked **Pre-release**. | Their tags start with `pi-v`, such as [pi-v1.5.12](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.12), and their names end in "for Raspberry Pi". They never have the **Latest** badge. |
 | Cap LoRa-1262 (Meshtastic, MeshCore and LoRaWAN) and a Grove GPS | Yes | No |
 | The **About** screen says | "for the CardputerZero" | "Raspberry Pi DIY" |
 

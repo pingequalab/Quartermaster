@@ -2,7 +2,7 @@
 
 [Back to the guide](README.md)
 
-In this local candidate, every **Channel priority** choice uses the same channel-sharing coordinator.
+From Quartermaster 1.5.12, every **Channel priority** choice uses the same channel-sharing coordinator.
 **Auto** is still the default selection, but its automatic radio behavior changes: eligible USB radios
 and verified supported native nodes receive channel shares instead of each repeating the whole enabled
 frequency set. The three choices control how the assigned channels are visited.
@@ -17,7 +17,7 @@ A **full sweep** means all channels assigned to that radio, not every channel in
 The mixed mode retains its separate purpose without requiring one adapter to duplicate another adapter's
 channels. Popular revisits never authorize channels outside the current assignment.
 
-This is a local candidate for hardware evaluation. A shorter requested channel list or a larger scan count
+A shorter requested channel list or a larger scan count
 does not guarantee more unique networks, faster physical scans or better alerts while moving.
 
 ## Choose a mode
@@ -27,10 +27,11 @@ does not guarantee more unique networks, faster physical scans or better alerts 
 2. Open **Settings > Scanning > Channel priority** and choose a visit mode.
 3. Start Wardrive or Recon and open **Hardware** to inspect the actual assignment status.
 
-Monitor mode, Direct scans and Radio tuning remain separately selectable. The exact-sharing coordinator
-does not take ownership while those incompatible modes are enabled. Their existing scan paths continue;
-the status explains that scanning is independent. Changing Channel priority does not switch them off.
-Monitor remains Off by default.
+Monitor mode and Direct scans remain separately selectable and use their existing owners instead of
+the exact-sharing coordinator. The status identifies their independent scanning. Changing Channel
+priority does not switch them off. Radio tuning can be used with sharing: the same managed scan owner
+applies and restores its tuning, without opening a second lease. An older helper that lacks this
+capability reports tuning as unavailable while retaining supported sharing. Monitor remains Off by default.
 
 ## Share channels
 
@@ -57,7 +58,7 @@ alone does not qualify a leaf. A hub relays traffic and is not counted as scanni
 
 Older firmware, third-party compatibility nodes and unverified receivers keep their independent scan
 paths and may overlap shared work. They remain visible and are not silently disabled. The host does not
-flash or upgrade a board automatically. This candidate's wireless coordination requires matching candidate
+flash or upgrade a board automatically. Wireless coordination requires matching candidate
 node firmware; installing the host package alone does not add the capability to existing boards. The
 bundled flasher assets remain the existing stable images. New candidate build outputs are separate and
 have not been installed automatically. Generic node firmware must not be substituted for a Scout board

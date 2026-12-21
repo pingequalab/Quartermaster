@@ -1832,7 +1832,8 @@ def test_the_hardware_and_wardrive_screens_show_the_nodes(tmp_path, drawn, ports
     press(app, *["DOWN"] * found)
     text = screen_text(app, drawn)
     assert "N0  ESP32-C5" in text and "Ready. It scans in the next wardrive or Recon." in text
-    assert "N1  ESP32-C5" in text and "Not plugged in" in text
+    assert "N1" in text and "Saved" in text and "Disconnected" in text
+    assert "N1  ESP32-C5" not in text  # No live board metadata for this saved node.
     assert "New node found  Stamp-C5 E4F6" in text and "Add it under Node > My nodes." in text
     press(app, "ESC", "W")
     rig.settle(5)

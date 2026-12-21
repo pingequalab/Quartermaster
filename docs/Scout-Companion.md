@@ -5,10 +5,18 @@ Companion firmware on Scout Cap. It is a separate transport from the existing
 Quartermaster Scout FLOW2 firmware. Installing Quartermaster does not select
 it, change the boot configuration, change a saved node, or flash Scout.
 
-This integration is a **local test candidate**. Software checks are not a
-claim that pairing, sustained traffic, GPIO timing, GPS coexistence or recovery
-have passed on physical hardware. A working FLOW2 installation should stay on
-that profile until a controlled migration and hardware test are ready.
+This integration is an **experimental host candidate, disabled by default**.
+The distributed package uses the Python SYNC-2W transport. It does not include
+the timing-qualified native runtime and constrained worker launcher used in
+separate hardware tests. The distributed Python transport has not passed
+equivalent sustained-traffic acceptance.
+
+**Keep a working FLOW2 installation on FLOW2 for this release.** Do not migrate
+it using the application package and Companion firmware alone. Software tests,
+firmware builds and a successful connection on a separately prepared host do
+not establish that a fresh package installation has passed GPIO timing, hub
+traffic, GPS coexistence or recovery testing. The migration procedure remains
+available for controlled engineering evaluation.
 
 ## Firmware and attribution
 
@@ -50,6 +58,11 @@ The host creates a private worker for the active Scout connection. This is
 not an always-running public `/run/ttySCOUT0` service. A newly opened transport
 must establish a fresh Quartermaster session. Receiving data from an old
 session does not establish that a new channel assignment is active.
+
+The approval marker selects this experimental connection and reserves its
+header contacts. It does not install or qualify a different timing runtime.
+Preserve the matching software and recovery records for a separately prepared
+host before changing its application package.
 
 **Timed Wi-Fi observations require matching firmware and fresh evidence.**
 The optional `obsclock1` extension puts the source scan interval, source boot
