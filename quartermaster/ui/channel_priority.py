@@ -4,6 +4,7 @@ import math
 import re
 
 from quartermaster.system.scan_status import checked_failure
+from quartermaster.system.performance import shared_recovery_snapshot
 from quartermaster.system.language import message as ui_message
 
 
@@ -18,6 +19,9 @@ def state_words(state):
 
 def phase_words(state):
     if state.get("policy") == "shared":
+        recovering = recovery_words(state)
+        if recovering:
+            return recovering
         if shared_applied(state) and state["uncovered_channels"]:
             return ui_message("Some channels unavailable")
         if state.get("state") == "active" and state.get("phase") == "shared" and \
@@ -73,6 +77,49 @@ def shared_restored(state):
             state.get("phase") == "ordinary" and state.get("ordinary_restored") is True)
 
 
+def recovery_reason(state):
+    code = shared_recovery_snapshot(state).get("reason_code")
+    return {"handoff-timeout": ui_message("Channel handoff timed out"),
+            "node-expired": ui_message("Node status expired"),
+            "scope-changed": ui_message("Allowed channels changed"),
+            "ownership-timeout": ui_message("Radio restoration timed out"),
+            "inventory-unavailable": ui_message("Radio list unavailable"),
+            "scan-failed": ui_message("Scan did not complete"),
+            "plan-rejected": ui_message("Node plan rejected"),
+            "invalid-receipt": ui_message("Invalid scan confirmation"),
+            "invalid-plan": ui_message("Invalid channel assignment"),
+            "capacity-limit": ui_message("Sharing limit reached"),
+            "owner-changed": ui_message("Recording changed"),
+            "retry-exhausted": ui_message("Sharing retries exhausted")}.get(code, "")
+
+
+def recovery_words(state):
+    if state.get("state") not in ("pending", "failed"):
+        return ""
+    recovery = shared_recovery_snapshot(state)
+    phase = recovery.get("recovery_state")
+    if phase == "backoff" and "recovery_remaining_seconds" in recovery:
+        return ui_message("Retry in %d s") % math.ceil(recovery["recovery_remaining_seconds"])
+    return {"restoring": ui_message("Restoring radio ownership"),
+            "stabilizing": ui_message("Waiting for stable radios"),
+            "backoff": ui_message("Waiting"),
+            "retrying": ui_message("Reassigning channels"),
+            "exhausted": ui_message("Sharing retries exhausted"),
+            "terminal": ui_message("Automatic regrouping stopped")}.get(phase, "")
+
+
+def recovery_badge(state):
+    """Short status for the existing Hardware card; details retain the cause."""
+    if not recovery_words(state):
+        return ""
+    phase = shared_recovery_snapshot(state).get("recovery_state")
+    if phase == "backoff":
+        return recovery_words(state)
+    if phase in ("exhausted", "terminal"):
+        return ui_message("Auto restored") if shared_restored(state) else ui_message("Paused")
+    return ui_message("Waiting") if phase == "stabilizing" else ui_message("Recovery")
+
+
 def full_age(state):
     age = state.get("full_age_seconds")
     if type(age) in (int, float) and 0 <= age <= 31_536_000 and math.isfinite(age):
@@ -83,6 +130,8 @@ def full_age(state):
 def hardware_detail(state):
     failure = checked_failure({"phase": state.get("failure_phase"), "category": state.get("failure_category")})
     if state.get("policy") == "shared":
+        if recovery_words(state):
+            return recovery_reason(state) or recovery_words(state)
         if shared_applied(state) and state["uncovered_channels"]:
             return ui_message("Unassigned channels") + ": %d" % state["uncovered_channels"]
         if shared_restored(state) and failure:

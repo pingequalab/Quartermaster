@@ -46,6 +46,14 @@ def test_shared_policy_receives_activity_and_reuses_one_instance(owner, tmp_path
         assert created[0].options["active"] is mode.owns_log
     else:
         assert "held" not in created[0].options
+    # A late worker from this recording must remain stopped even when the
+    # owning object has installed a fresh event for its next activity.
+    stopping = created[0].options["stopping"]
+    assert stopping() is False
+    mode._stop.set()
+    assert stopping() is True
+    mode._stop = threading.Event()
+    assert stopping() is True
 
 
 @pytest.mark.parametrize("owner", [engine.Wardrive, recon_engine.Recon])

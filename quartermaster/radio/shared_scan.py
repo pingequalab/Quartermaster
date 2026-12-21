@@ -18,6 +18,25 @@ MAX_INCARNATIONS = 128
 MAX_PHYSICAL_FAILURES = 3
 MAX_TICKET_FAILURES = 3
 RETRY_SECONDS = 5.0
+RECOVERY_LIMIT = 3
+RECOVERY_STABLE_SECONDS = 5.0
+RECOVERY_BACKOFF = (10.0, 20.0, 40.0)
+_RETIREMENTS = {
+    "Shared channels are no longer enabled; restoring ordinary scans": ("scope-changed", True),
+    "Channel sharing did not complete; restoring ordinary scans": ("handoff-timeout", True),
+    "Node channel ownership expired during handoff; restoring ordinary scans": ("node-expired", True),
+    "Node channel handoff expired; restoring ordinary scans": ("node-expired", True),
+    "USB channel receipt expired during handoff; restoring ordinary scans": ("scan-failed", True),
+    "Node channel handoff was refused; restoring ordinary scans": ("plan-rejected", False),
+    "Node channel plan was rejected; restoring ordinary scans": ("plan-rejected", False),
+    "Node channel status was invalid; restoring ordinary scans": ("invalid-receipt", False),
+    "Shared scan ownership restoration timed out": ("ownership-timeout", False),
+    "Adapter inventory is unavailable; restoring ordinary scans": ("inventory-unavailable", False),
+    "Channel assignments could not be validated; restoring ordinary scans": ("invalid-plan", False),
+    "Invalid shared scan receipt; restoring ordinary scans": ("invalid-receipt", False),
+    "The recording owner changed; restoring ordinary scans": ("owner-changed", False),
+    "Node channel ownership repeatedly expired; restoring ordinary scans": ("retry-exhausted", False),
+}
 _NODE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,96}\Z")
 
 
@@ -123,12 +142,14 @@ class _Share(selected_scan.Selection):
 
     def prepare(self, adapter, halt):
         controller = self.controller
+        if halt.is_set() or controller._activity_stopped():
+            raise _Transition("Wi-Fi scans are stopping")
         if any(plan.proxy is not None and plan.proxy.state not in ("fallback", "restored")
                for plan in adapter.get("shared_selection_barriers", ())):
             raise _Transition("Previous selected scan ownership restoration pending")
         controller._tick()
         with controller.lock:
-            if controller.closed or halt.is_set():
+            if controller.closed or halt.is_set() or controller._activity_stopped():
                 raise _Transition("Wi-Fi scans are stopping")
             if controller.retired:
                 if self.proxy is not None and self.proxy.state not in ("fallback", "restored"):
@@ -158,7 +179,8 @@ class _Share(selected_scan.Selection):
             prepared.pop("scan_selection", None)
         controller._tick()
         with controller.lock:
-            if controller.closed or controller.retired or halt.is_set() or generation != controller.generation or \
+            if controller.closed or controller.retired or halt.is_set() or controller._activity_stopped() or \
+                    generation != controller.generation or \
                     revision != self.member.revision or frequencies != self.member.current:
                 raise _Transition("Shared channel assignment is changing")
             if not set(frequencies).issubset(self.assignment["freqs"]):
@@ -177,7 +199,8 @@ class _Share(selected_scan.Selection):
 
     def release(self, interface):
         with self.controller.lock:
-            if not self.controller.closed and self.controller.members.get(self.member.identity) is self.member:
+            if not self.controller.closed and not self.controller._activity_stopped() and \
+                    self.controller.members.get(self.member.identity) is self.member:
                 self.controller._request_topology_locked()
         self.close()
 
@@ -192,8 +215,10 @@ class Shared:
 
     def __init__(self, cfg, logs=None, *, active=None, held=None, nodes=None, owner=None,
                  connect=helper_client.connect, proxy=managed_scan.Proxy, clock=time.monotonic,
-                 guard_factory=autoconnect.Guard, history_factory=channel_priority.History, wall_clock=time.time):
+                 guard_factory=autoconnect.Guard, history_factory=channel_priority.History, wall_clock=time.time,
+                 stopping=None):
         self.clock, self.connect, self.proxy_class = clock, connect, proxy
+        self.stopping = stopping or (lambda: False)
         self.nodes, self.owner, self.ticket = nodes, owner, None
         self.guard_factory, self.guard, self.own_guard = guard_factory, None, held is None
         self.held = held if held is not None else self._held
@@ -229,6 +254,11 @@ class Shared:
         self.popular_channel_count = 0
         self.popular_history_ready = False
         self.popular = ()
+        self.reason_code, self.recovery_state = "", ""
+        self.recovery_attempts = 0
+        self.recovery_due = self.recovery_stable_at = self.recovery_topology = None
+        self.recovery_restore_deadline = None
+        self.recoverable = False
         self.history, self.wall_clock = None, wall_clock
         self.paused = _Paused()
         if self.enabled and not self.incompatible and logs is not None:
@@ -239,11 +269,11 @@ class Shared:
         return self.guard is not None and self.guard.status.get(interface) in ("held", "already-blocked")
 
     def reserve(self, adapters):
-        if not self.enabled or self.incompatible or self.closed or not self.own_guard:
+        if not self.enabled or self.incompatible or self.closed or self._activity_stopped() or not self.own_guard:
             return
         selected = [a for a in adapters if a.get("shared_scan") and a.get("external") is True]
         with self.operations:
-            if self.closed:
+            if self.closed or self._activity_stopped():
                 return
             if self.guard is None and selected:
                 self.guard = self.guard_factory()
@@ -276,28 +306,31 @@ class Shared:
             found.append((fp, adapter))
         return found
 
-    def _nodes(self):
+    def _nodes(self, *, validate=False):
         if self.nodes is None or self.owner is None:
-            return {}
+            return ({}, True) if validate else {}
         try:
             rows = self.nodes.channel_participants(self.owner)
         except Exception:
-            return {}
+            return ({}, False) if validate else {}
         if not isinstance(rows, tuple) or len(rows) > MAX_PARTICIPANTS:
-            return {}
-        result, duplicates = {}, set()
+            return ({}, False) if validate else {}
+        result, duplicates, valid = {}, set(), True
         for row in rows:
             if not isinstance(row, dict):
+                valid = False
                 continue
             name, generation = row.get("participant_id"), row.get("recording_generation")
             legal, frequencies = _frequencies(row.get("legal_frequencies")), _frequencies(row.get("frequencies"))
             if not isinstance(name, str) or not _NODE_ID.fullmatch(name) or type(generation) is not int or \
                     generation < 0 or not legal or frequencies is None or not set(frequencies).issubset(legal):
+                valid = False
                 continue
             if name in result:
                 duplicates.add(name)
             result[name] = dict(row, legal_frequencies=legal, frequencies=frequencies)
-        return {k: v for k, v in result.items() if k not in duplicates}
+        result = {k: v for k, v in result.items() if k not in duplicates}
+        return (result, valid and not duplicates) if validate else result
 
     def _node_call(self, method, *args, **kwargs):
         try:
@@ -313,13 +346,97 @@ class Shared:
             (frequencies is None or row["frequencies"] == frequencies)
 
     def _retire_locked(self, reason):
+        code, recoverable = _RETIREMENTS.get(reason, (
+            "capacity-limit" if reason.startswith("Too many ") else "invalid-plan", False))
+        if self.retired and (not self.recoverable or recoverable):
+            return
         if not self.retired:
             self.generation += 1
         self.retired, self.state, self.phase, self.reason = True, "failed", "restoring", reason
         self.deadline = None
+        self.reason_code, self.recoverable = code, recoverable
+        self.recovery_topology = self.recovery_stable_at = None
+        self.recovery_restore_deadline = self.clock() + TRANSITION_SECONDS
+        if not recoverable:
+            self.recovery_state, self.recovery_due = "terminal", None
+        elif self.recovery_attempts >= RECOVERY_LIMIT:
+            self.recovery_state, self.recovery_due = "exhausted", None
+        else:
+            self.recovery_state = "restoring"
+            self.recovery_due = self.clock() + RECOVERY_BACKOFF[self.recovery_attempts]
+
+    def _activity_stopped(self):
+        return self.stopping()
+
+    def _recover(self):
+        """Requalify only after cleanup, ordinary node receipts and a quiet topology."""
+        rows, inventory_valid = self._nodes(validate=True)
+        with self.lock:
+            if self.closed or self._activity_stopped() or not self.retired or not self.recoverable or \
+                    self.recovery_attempts >= RECOVERY_LIMIT:
+                return
+            if self.node_recording_generation is not None and hasattr(self.nodes, "owner") and \
+                    self.nodes.owner is not self.owner:
+                self._retire_locked("The recording owner changed; restoring ordinary scans")
+                return
+            if not inventory_valid:
+                self._retire_locked("Node channel status was invalid; restoring ordinary scans")
+                return
+            now = self.clock()
+            topology = (tuple(sorted((key, fp) for key, (fp, _) in self.inventory.items())),
+                        tuple(sorted((fp[1], fp[2], fp[5]) for fp in self.internal)),
+                        tuple(sorted((key, row["recording_generation"], row["legal_frequencies"])
+                                     for key, row in rows.items())))
+            if topology != self.recovery_topology:
+                self.recovery_topology, self.recovery_stable_at = topology, now
+            if not self.ordinary_restored:
+                self.recovery_state = "restoring"
+                if now >= self.recovery_restore_deadline:
+                    self._retire_locked("Shared scan ownership restoration timed out")
+                return
+            if any(row.get("plan_refused") is True for row in rows.values()):
+                self._retire_locked("Node channel plan was rejected; restoring ordinary scans")
+                return
+            if any(row.get("status_valid") is False and _finite(row.get("status_at")) for row in rows.values()):
+                self._retire_locked("Node channel status was invalid; restoring ordinary scans")
+                return
+            if any(not self._node_fresh(row) or row.get("share_phase") != "" or
+                   row.get("share_generation") is not None for row in rows.values()):
+                self.recovery_state = "restoring"
+                if now >= self.recovery_restore_deadline:
+                    self._retire_locked("Shared scan ownership restoration timed out")
+                return
+            available = bool(rows or self.internal or any(
+                self.physical_failures.get(key, 0) < MAX_PHYSICAL_FAILURES
+                for key in self.inventory))
+            if not available or now - self.recovery_stable_at < RECOVERY_STABLE_SECONDS:
+                self.recovery_state = "stabilizing"
+                return
+            if now < self.recovery_due:
+                self.recovery_state = "backoff"
+                return
+            # Every pinned pre-recovery plan stays closed and fails its member
+            # identity check. New helpers are reached only through attach and
+            # its Selections ownership barriers, never from this timer.
+            self.recovery_attempts += 1
+            self.recovery_state, self.recovery_due = "retrying", None
+            self.retired, self.recoverable, self.ordinary_restored = False, False, False
+            self.members.clear()
+            self.retiring.clear()
+            self.node_rows, self.node_signatures = {}, {}
+            self.node_targets, self.node_expected = {}, {}
+            self.node_prior, self.node_transition, self.usb_transition = {}, {}, {}
+            self.node_staged = False
+            self.fixed, self.internal_receipts = (), {}
+            for fingerprint in self.internal:
+                self.next_internal_token += 1
+                self.internal_tokens[fingerprint] = self.next_internal_token
+            self.generation += 1
+            self.topology_dirty = False
+            self._request_topology_locked()
 
     def _request_topology_locked(self):
-        if self.closed or self.retired:
+        if self.closed or self.retired or self._activity_stopped():
             return
         if not self.topology_dirty:
             self.generation += 1
@@ -358,7 +475,7 @@ class Shared:
             self._retire_locked("Channel sharing did not complete; restoring ordinary scans")
 
     def _quarantine_locked(self, member):
-        if self.closed or self.retired or self.members.get(member.identity) is not member:
+        if self.closed or self.retired or self._activity_stopped() or self.members.get(member.identity) is not member:
             return
         incarnation = _incarnation(member.fingerprint)
         if incarnation not in self.quarantined:
@@ -529,7 +646,7 @@ class Shared:
 
     def _tick(self):
         with self.operations:
-            if not self.enabled or self.incompatible or self.closed:
+            if not self.enabled or self.incompatible or self.closed or self._activity_stopped():
                 return
             self._restore_retiring()
             with self.lock:
@@ -618,7 +735,14 @@ class Shared:
                             if self._node_fresh(row) and set(prior["frequencies"]).issubset(row["frequencies"]):
                                 self.node_prior[key] = dict(row)
                             elif row.get("plan_refused") is True or row.get("status_valid") is True and \
-                                    row.get("reported_state") != "run" or not self._node_fresh(prior):
+                                    row.get("reported_state") != "run":
+                                self._retire_locked("Node channel plan was rejected; restoring ordinary scans")
+                                break
+                            elif row.get("status_valid") is False and _finite(row.get("status_at")) and \
+                                    row["status_at"] > prior.get("status_at", self.clock()):
+                                self._retire_locked("Node channel status was invalid; restoring ordinary scans")
+                                break
+                            elif not self._node_fresh(prior):
                                 self._retire_locked("Node channel ownership expired during handoff; restoring ordinary scans")
                                 break
                     if self.retired:
@@ -645,7 +769,14 @@ class Shared:
                         usb_alive = all(self._fresh(m) or k in self.usb_transition and
                             0 <= self.clock() - self.usb_transition[k] < FRESH_SECONDS
                             for k, m in self.members.items())
-                        if not usb_alive or not node_ready and (not transition_alive or refused or malformed):
+                        if not node_ready and (refused or malformed):
+                            self._retire_locked("Node channel plan was rejected; restoring ordinary scans" if refused else
+                                                "Node channel status was invalid; restoring ordinary scans")
+                            action = "cleanup"
+                        elif not usb_alive:
+                            self._retire_locked("USB channel receipt expired during handoff; restoring ordinary scans")
+                            action = "cleanup"
+                        elif not node_ready and not transition_alive:
                             self._retire_locked("Node channel handoff expired; restoring ordinary scans")
                             action = "cleanup"
                         elif all(self._fresh(m) for m in self.members.values()) and node_ready:
@@ -655,6 +786,7 @@ class Shared:
                             else:
                                 self.state, self.phase, self.reason, self.deadline = "active", "shared", \
                                     "Some enabled channels have no available radio" if self.uncovered else "", None
+                                self.recovery_state = ""
                     elif self.phase == "shared":
                         for member in tuple(self.members.values()):
                             if not self._fresh(member):
@@ -665,17 +797,46 @@ class Shared:
                 generation = self.generation
             if action == "cleanup":
                 self._cleanup()
+                self._recover()
             elif action == "stage":
+                if self._activity_stopped():
+                    return
                 if self.ticket is None:
                     self.ticket = self._node_call("begin_channel_shares", self.owner)
                 ok = self.ticket is not None and self._node_call("stage_channel_shares",
                     self.ticket, dict(self.node_targets), generation)
+                # A disappearing/replaced receiver can invalidate a ticket
+                # between the snapshot and staging. That is distinct from a
+                # native PLAN refusal or an invalid unchanged assignment.
+                latest, inventory_valid = self._nodes(validate=True) if not ok else ({}, True)
                 with self.lock:
+                    if self.closed or self._activity_stopped():
+                        return
                     if not ok:
-                        self._retire_locked("Node channel handoff was refused; restoring ordinary scans")
+                        if hasattr(self.nodes, "owner") and self.nodes.owner is not self.owner:
+                            reason = "The recording owner changed; restoring ordinary scans"
+                        elif not inventory_valid:
+                            reason = "Node channel status was invalid; restoring ordinary scans"
+                        elif self.node_recording_generation is not None and any(
+                                row["recording_generation"] != self.node_recording_generation
+                                for row in latest.values()):
+                            reason = "The recording owner changed; restoring ordinary scans"
+                        elif any(row.get("plan_refused") is True for row in latest.values()):
+                            reason = "Node channel plan was rejected; restoring ordinary scans"
+                        elif any(row.get("status_valid") is False and _finite(row.get("status_at"))
+                                 for row in latest.values()):
+                            reason = "Node channel status was invalid; restoring ordinary scans"
+                        elif {key: (row["recording_generation"], row["legal_frequencies"])
+                              for key, row in latest.items() if key not in self.suspended_nodes} != signatures:
+                            reason = "Node channel ownership expired during handoff; restoring ordinary scans"
+                        else:
+                            reason = "Node channel handoff was refused; restoring ordinary scans"
+                        self._retire_locked(reason)
                     elif generation == self.generation and not self.closed:
                         self.node_staged = True
             elif action == "commit":
+                if self._activity_stopped():
+                    return
                 with self.lock:
                     replacement = set(f for m in self.members.values() if self._fresh(m) for f in m.current or ())
                     replacement.update(f for fp in self.fixed for f in fp[5])
@@ -694,7 +855,7 @@ class Shared:
         def completed(adapter, outcome, duration):
             with self.lock:
                 generation = adapter.get("shared_generation")
-                if self.closed or self.retired or generation != self.generation or \
+                if self.closed or self.retired or self._activity_stopped() or generation != self.generation or \
                         self.members.get(member.identity) is not member or _fingerprint(adapter) != member.fingerprint:
                     return
                 actual = _frequencies(adapter.get("scan_freqs"))
@@ -722,7 +883,8 @@ class Shared:
     def _internal_observer(self, fingerprint, token):
         def completed(adapter, outcome, duration):
             with self.lock:
-                if self.closed or self.retired or self.internal_tokens.get(fingerprint) != token or \
+                if self.closed or self.retired or self._activity_stopped() or \
+                        self.internal_tokens.get(fingerprint) != token or \
                         fingerprint not in self.internal or _fingerprint(adapter) != fingerprint:
                     return
                 if outcome == "completed" and _finite(duration) and duration >= 0 and \
@@ -734,7 +896,7 @@ class Shared:
         return completed
 
     def attach(self, adapters):
-        if not self.enabled or self.incompatible or self.closed:
+        if not self.enabled or self.incompatible or self.closed or self._activity_stopped():
             return adapters
         if not isinstance(adapters, (list, tuple)) or len(adapters) > MAX_PARTICIPANTS or \
                 any(not isinstance(a, dict) for a in adapters):
@@ -743,7 +905,7 @@ class Shared:
             self._tick()
             return adapters
         with self.operations:
-            if self.closed:
+            if self.closed or self._activity_stopped():
                 return adapters
             eligible = dict((fp[0], (fp, a)) for fp, a in self._eligible(adapters))
             internal = dict(self._eligible(adapters, internal=True))
@@ -799,9 +961,19 @@ class Shared:
     @property
     def status(self):
         with self.lock:
+            remaining = None
+            if self.retired and self.recovery_state in ("stabilizing", "backoff"):
+                now = self.clock()
+                until = max(now if self.recovery_due is None else self.recovery_due,
+                            (now if self.recovery_stable_at is None else self.recovery_stable_at) +
+                            RECOVERY_STABLE_SECONDS)
+                remaining = min(300., max(0., until - now))
             return {"policy": "shared", "state": "stopped" if self.closed else self.state,
                     "phase": self.phase, "reason": self.reason, "generation": self.generation,
                     "ordinary_restored": self.ordinary_restored,
+                    "reason_code": self.reason_code, "recovery_state": self.recovery_state,
+                    "recovery_attempts": self.recovery_attempts, "recovery_max_attempts": RECOVERY_LIMIT,
+                    "recovery_remaining_seconds": remaining,
                     "topology_epoch": self.topology_epoch,
                     "quarantined_participant_count": min(MAX_PARTICIPANTS, len(self.suspended_nodes) + sum(
                         _incarnation(fp) in self.quarantined or self.physical_failures.get(k, 0) >= MAX_PHYSICAL_FAILURES
@@ -826,6 +998,7 @@ class Shared:
                 self.closed = True
                 self.generation += 1
                 self.deadline = None
+                self.recoverable, self.recovery_state, self.recovery_due = False, "", None
             self._cleanup()
             if self.guard is not None:
                 self.guard.close()

@@ -222,16 +222,35 @@ The runtime limits repeated failures instead of repeatedly acquiring the same br
   it to qualify again. Repeated ticket-renewal failures are bounded to three for the same native identity
   and settings context; exhausting that bound retires the sharing policy for the activity.
 - Qualification and expansion have a 120-second software deadline. Receivers that fail to qualify can be
-  excluded and retried within the same bounds. Uncertain ownership restoration or a failed final handoff
-  can cause terminal fallback. This deadline is not a promised recovery time or a scan dwell setting.
+  excluded and retried within the same bounds. This deadline is not a promised recovery time or a scan
+  dwell setting, and it does not extend a native node's 10-second evidence lifetime.
+
+Temporary handoff timeouts, expired node evidence and observed capability changes can also retire a whole
+assignment. After restoring the previous ownership, the coordinator can qualify another plan in the same
+activity. It first requires fresh ordinary-plan receipts from present native participants and five seconds
+with an unchanged receiver inventory. Whole-plan retries use 10-, 20- and 40-second backoff, with at most
+three attempts per activity. These attempts do not reset an individual radio's failure history, native
+ticket budget or remembered required-channel coverage. New plans use fresh generations and completion
+receipts; callbacks from the previous assignment cannot qualify them.
+
+Changing the receiver inventory while waiting restarts the stability interval. A missing node between
+qualification and plan submission is treated as a topology change only when a fresh inventory confirms
+that change. An unchanged rejected or invalid plan remains a failure. This distinction prevents a normal
+unplug event from being mistaken for a permanently unsupported assignment.
 
 Ownership cleanup is a barrier, not a success assumption. USB ordinary requests cannot resume while a
 helper lease has uncertain ownership, and a replacement interface on that PHY cannot acquire a second
 lease. Confirmed restoration is shown only after cleanup provides the required evidence. A terminal
 fallback can restore ordinary scans for Auto participants. Explicitly restricted participants return to
 the separate selected-band owner only after complete restoration; pending or late shared workers pause
-rather than silently request channels outside their selected bands. Stop and start a new activity to try
-a terminally failed sharing policy again.
+rather than silently request channels outside their selected bands. A new sharing attempt must also wait
+for any selected-band owner acquired during fallback to release its lease.
+
+Uncertain restoration, invalid confirmations, rejected plans, a changed activity owner and exhausted
+failure budgets remain terminal. Restoring ordinary native operation has a bounded wait; a missing
+confirmation does not grant permission to continue. Stop and start a new activity to try a terminally
+failed sharing policy again. Stop blocks retries immediately, before scanner shutdown completes, and a
+cancelled final scan cannot spend a radio's recovery budget or reopen ownership.
 
 None of these transitions rewrites the saved Channel priority, adapter bands or monitor preference.
 Stop and a different recording owner prevent further acquisition or late plan commits. The runtime also
@@ -245,8 +264,11 @@ accepted-record preservation and Stop + save remain independent of the allocatio
 ## Evidence and privacy
 
 The live Hardware screen can show current assignment bands. Exported diagnostics retain bounded phase,
-generation and participant counts, not interface names, node identities, frequency lists, SSIDs, addresses,
-coordinates or credentials. No scan callback reads historical recordings for this policy.
+generation and participant counts, plus an allowlisted sharing failure code, retry state, attempt count
+and countdown. They do not retain interface names, node identities, frequency lists, SSIDs, addresses,
+coordinates, credentials or free-form failure text. No scan callback reads historical recordings for
+this policy. Saved reports are collected after stopping; the final stopped state is not a historical
+record of every live assignment.
 
 If the independent-radio inventory is unknown, exported diagnostics retain that uncertainty and omit its
 count. They do not present an internal conservative limit as an observed number of radios.

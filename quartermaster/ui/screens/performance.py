@@ -17,7 +17,7 @@ def priority_rows(found):
     priority = performance.channel_priority_snapshot(found)
     if priority is None:
         return []
-    from quartermaster.ui.channel_priority import full_age, phase_words
+    from quartermaster.ui.channel_priority import full_age, phase_words, recovery_reason
     rows = [("", ui_message("Channel priority"), GOLD),
             (ui_message("Status"), phase_words(priority)),
             (ui_message("Learned channels"), str(priority.get("history_channels", 0))),
@@ -29,6 +29,12 @@ def priority_rows(found):
         rows = [("", ui_message("Channel priority"), GOLD),
                 (ui_message("Mode"), ui_message("Share channels")),
                 (ui_message("Status"), phase_words(priority))]
+        reason = recovery_reason(priority)
+        if reason:
+            rows.append((ui_message("Last cause"), reason))
+        if "recovery_attempts" in priority:
+            rows.append((ui_message("Retries"), "%d / %d" %
+                         (priority["recovery_attempts"], priority["recovery_max_attempts"])))
         for key, label in (("participant_count", ui_message("Shared radios")),
                            ("fixed_participant_count", ui_message("Internal radios")),
                            ("independent_participant_count", ui_message("Independent radios")),

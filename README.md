@@ -45,7 +45,7 @@ Plug in your radios and a GPS, press one key, and drive. Quartermaster finds you
 
 ## Which Quartermaster do I need?
 
-This page is for Quartermaster 1.5.12~rc2. This **local test preview** extends optional shared channel assignments with automatic redistribution after hardware changes and USB preference for learned popular channels. It also includes automatic recovery of verified Scout connections and saved upload batches that continue after one Upload press. Auto scanning and USB Monitor Off remain the defaults. The stable downloads below remain on 1.5.11. Interface language packs and native HackRF reception remain optional previews; English and the default receiver path remain unchanged.
+This page is for Quartermaster 1.5.12~rc3. This **local test preview** adds bounded recovery of optional shared channel assignments after temporary handoff failures, with visible reasons and retry progress. Sharing respects supported bands, redistributes work after hardware changes and prefers USB radios for learned popular channels. It also includes automatic recovery of verified Scout connections and saved upload batches that continue after one Upload press. Auto scanning and USB Monitor Off remain the defaults. The stable downloads below remain on 1.5.11. Interface language packs and native HackRF reception remain optional previews; English and the default receiver path remain unchanged.
 
 Version 1.5.9 restores automatic Wi-Fi band scanning and removes per-adapter band selection.
 USB monitor mode stays Off by default, and upgrades preserve saved settings.

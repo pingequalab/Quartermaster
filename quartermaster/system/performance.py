@@ -18,6 +18,28 @@ MAX_DEPTH = 12
 MAX_FREQUENCIES = 512
 COUNTERS = ("observations", "new", "with_fix", "without_fix", "filtered", "waiting", "late", "errors")
 CHANNEL_PRIORITY_STATES = ("no-history", "incompatible", "no-adapter", "pending", "active", "failed", "stopped")
+SHARED_REASON_CODES = frozenset(("handoff-timeout", "node-expired", "scope-changed", "ownership-timeout",
+                                "inventory-unavailable", "scan-failed", "plan-rejected", "invalid-receipt",
+                                "invalid-plan", "capacity-limit", "owner-changed", "retry-exhausted"))
+SHARED_RECOVERY_STATES = frozenset(("restoring", "stabilizing", "backoff", "retrying", "exhausted", "terminal"))
+
+
+def shared_recovery_snapshot(status):
+    """Retain only fixed recovery codes and bounded counts, never exception text."""
+    if not isinstance(status, dict) or status.get("policy") != "shared":
+        return {}
+    out = {}
+    for key, allowed in (("reason_code", SHARED_REASON_CODES), ("recovery_state", SHARED_RECOVERY_STATES)):
+        value = status.get(key)
+        if isinstance(value, str) and value in allowed:
+            out[key] = value
+    attempts, limit = status.get("recovery_attempts"), status.get("recovery_max_attempts")
+    if type(attempts) is int and type(limit) is int and 0 <= attempts <= limit <= 3:
+        out.update(recovery_attempts=attempts, recovery_max_attempts=limit)
+    remaining = status.get("recovery_remaining_seconds")
+    if type(remaining) in (int, float) and 0 <= remaining <= 300 and math.isfinite(remaining):
+        out["recovery_remaining_seconds"] = round(remaining, 1)
+    return out
 
 
 def channel_priority_snapshot(status):
@@ -32,6 +54,7 @@ def channel_priority_snapshot(status):
             out["anchor_age_seconds"] = round(age, 1)
     if status.get("policy") == "shared":
         out["policy"] = "shared"
+        out.update(shared_recovery_snapshot(status))
         if status.get("phase") in ("preparing", "expanding", "settling", "shared", "recovering", "restoring", "ordinary"):
             out["phase"] = status["phase"]
         # Counts describe the plan, not RF coverage. Never copy assignment

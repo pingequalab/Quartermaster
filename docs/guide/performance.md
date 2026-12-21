@@ -83,6 +83,12 @@ For optional popular-channel scans, Hardware and Performance show the bounded fa
 report does not retain raw driver errors or private radio identifiers. These indicators describe the known
 failure stage; they do not establish the underlying driver or hardware cause.
 
+Share channels also retains a controlled failure reason, automatic recovery state, attempt count and
+remaining retry delay. These fields distinguish a confirmed plan, a temporary fallback awaiting another
+attempt, and a failure that needs attention. They exclude raw error text and hardware identities. The
+saved report is collected after Stop, so its final stopped state must not be read as proof that sharing
+was never active; check live Hardware or Diagnostics for the current plan while recording.
+
 Monitor measurements come from a read-only helper query, at most once every ten seconds. They count successful
 driver tuning operations even on quiet channels, with frequencies visited per band, time since the oldest visit,
 tuning failures, receive drops and relay/queue losses. A successful tune is not proof of hearing a beacon. The saved

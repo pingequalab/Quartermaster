@@ -1116,7 +1116,7 @@ class Wardrive:
                 if policy == "shared":
                     self._popular_channels = shared_scan.Shared(self.cfg, self.logs, active=self.owns_log,
                         held=lambda iface: self._usb_connection_status().get(iface) in ("held", "already-blocked"),
-                        nodes=self.nodes, owner=self)
+                        nodes=self.nodes, owner=self, stopping=self._stop.is_set)
                 else:
                     factory = coordinated_scan.Coordinated if policy == "coordinated" else selected_scan.Popular
                     self._popular_channels = factory(self.cfg, self.logs, active=self.owns_log)

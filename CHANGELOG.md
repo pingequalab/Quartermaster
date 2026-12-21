@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.12~rc3
+
+- **Return to shared scans after a temporary handoff failure.** The optional Share channels policy can qualify a new plan during the same activity after confirmed ownership cleanup, fresh ordinary node evidence and a stable receiver inventory. Retries use bounded backoff and retain each radio's failure history. Unsupported bands remain visibly uncovered. Invalid plans, uncertain ownership and exhausted recovery budgets do not silently restart the controller.
+- Retain bounded sharing failure and recovery details in Hardware, Diagnostics and saved performance reports. A fallback is distinguished from confirmed channel sharing. No network names, coordinates, radio identities or raw transport errors are added to these reports.
+- Stop immediately prevents new shared acquisition and ignores cancelled completion receipts from that activity, including callbacks that outlive a later activity's start. Auto scanning, saved defaults, Monitor Off, Scout firmware and GPS handling remain unchanged.
+
 ## 1.5.12~rc2
 
 - **Adaptive shared channel assignments.** Extend the optional Share channels policy to include each eligible USB adapter's selected bands as constraints, with one scan owner per adapter. Automatically rebuild assignments when supported USB radios or verified local scanner nodes arrive, disappear or return. Stock hardware, stock hardware with Scout and no USB Wi-Fi, single USB, mixed-band and multiple-radio setups retain their supported coverage. Ordinary Auto and saved defaults remain unchanged.

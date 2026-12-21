@@ -133,7 +133,7 @@ class Hardware(Screen):
                                     right=ui_message("Waiting") if status is not None or app.recon_running else "")
             cards.append(card)
         if app.cfg.get("wifi_channel_priority") in ("popular", "coordinated", "shared"):
-            from quartermaster.ui.channel_priority import hardware_detail, phase_words, shared_ready, state_words
+            from quartermaster.ui.channel_priority import hardware_detail, phase_words, recovery_badge, shared_ready, state_words
             interface = priority.get("interface", "")
             interface = interface if isinstance(interface, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface) else ""
             active = shared_ready(priority) if priority.get("policy") == "shared" else priority.get("state") == "active"
@@ -141,8 +141,8 @@ class Hardware(Screen):
                 priority.get("reason") == "Preparing popular channels; ordinary scans continue"
             cards.append({"tag": "WIFI", "color": GOLD, "title": ui_message("Channel priority") +
                           (" · " + interface if interface else ""),
-                          "right": phase_words(priority) if active and not (
-                              priority.get("policy") == "shared" and priority.get("independent_participant_count")) else "",
+                          "right": recovery_badge(priority) or (phase_words(priority) if active and not (
+                              priority.get("policy") == "shared" and priority.get("independent_participant_count")) else ""),
                           "detail": hardware_detail(priority) if source and explained else state_words(priority.get("state")) if source else
                                     ui_message("Starts with the next wardrive or Recon."),
                           "detail_color": GOLD if active else AMBER if source else MUTED})

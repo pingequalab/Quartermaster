@@ -293,7 +293,8 @@ class Recon:
                 return []
             if self._popular_channels is None:
                 if policy == "shared":
-                    self._popular_channels = shared_scan.Shared(self.cfg, self.root / "logs", nodes=self.nodes, owner=self)
+                    self._popular_channels = shared_scan.Shared(self.cfg, self.root / "logs", nodes=self.nodes, owner=self,
+                                                                stopping=self._stop.is_set)
                 else:
                     factory = coordinated_scan.Coordinated if policy == "coordinated" else selected_scan.Popular
                     self._popular_channels = factory(self.cfg, self.root / "logs")

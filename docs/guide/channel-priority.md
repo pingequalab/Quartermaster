@@ -84,6 +84,14 @@ shows **Some channels unavailable** and its unassigned count while reachable wor
 receiver has bounded recovery attempts, so repeated errors cannot create an unlimited reacquisition loop.
 Ownership cleanup must finish before retrying or restoring another scan owner.
 
+After a temporary handoff failure, sharing can retry within the same drive once the old ownership is
+restored and the connected radios have stabilized. Hardware shows the waiting or retry state, and
+Diagnostics retains the reason and attempt count. Up to three whole-plan retries use increasing delays;
+they do not reset a faulty radio's own retry limit. Rejected plans, uncertain cleanup or exhausted retries
+remain visible instead of repeatedly taking control of the adapters. **Auto restored** means ordinary
+scan ownership is restored and that scan path can resume; it is not confirmation that channels are shared. Look for **Channels shared** to confirm
+the settled plan, and check any independent-radio or unassigned-channel warning.
+
 Wi-Fi assignment does not partition Bluetooth channels. Scout's saved Bluetooth option, the host Bluetooth
 controller, GPS, ADS-B and LoRa retain their existing roles. A Scout C5 link failure does not imply that
 the separate GPS connection has failed.
