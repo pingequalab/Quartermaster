@@ -7,6 +7,7 @@ ordinary planner remains the fallback when a temporary override lease expires.
 from dataclasses import dataclass
 import math
 
+from quartermaster.nodes import companion_channels
 from quartermaster.radio import planner
 from quartermaster.system.config import MAX_TOTAL
 
@@ -73,6 +74,7 @@ class SharedChannels:
                               manager._entry(link.node_id).get("wifi_band", "auto"),
                               link.hello.get("board"), link.hello.get("firmware"),
                               link.identity.get("factory"), link.identity.get("legacy"),
+                              companion_channels.scope(link, manager.country),
                               manager._wireless_coord.context(link) if link.AIR else ())
                              for key, link in self._links().items()))
         return manager.country, manager.bands, manager.ble, nodes
@@ -109,7 +111,9 @@ class SharedChannels:
         bands = {band for band, cap in (("2.4", "wifi24"), ("5", "wifi5")) if cap in caps}
         if manager.bands is not None:
             bands &= set(manager.bands)
-        return {frequency(item): item for item in planner.channels(manager.country) if item[0] in bands}
+        scope = companion_channels.scope(link, manager.country)
+        return {frequency(item): item for item in planner.channels(manager.country)
+                if item[0] in bands and (scope is None or item in scope)}
 
     def snapshot(self, owner):
         manager = self.manager

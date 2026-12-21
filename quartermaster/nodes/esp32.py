@@ -9,6 +9,7 @@ which an AirLink per wireless node reads as a NodeLink reads its port, and their
 """
 
 from collections import deque
+from dataclasses import replace
 import math
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import threading
 import time
 
 from quartermaster.alerts import dragon_link
-from quartermaster.nodes import observation_timing
+from quartermaster.nodes import companion_channels, observation_timing
 from quartermaster.radio import planner
 from quartermaster.radio.wifi import band_of, security_label
 from quartermaster.system import faults, hardware
@@ -1029,6 +1030,10 @@ class NodeManager:
             link.identity = identity_record(port.verified_identity)
             if link.hello is None or link.identity is None or link.identity["factory"] != link.node_id:
                 raise ValueError("Scout experimental identity is incomplete")
+            if companion:
+                link.companion_profile = replace(connector.profile, expected_factory_id=link.node_id)
+                if not link.companion_profile.matches(link.hello):
+                    raise ValueError("Scout experimental identity is incomplete")
             link.ready, link.additive, link.transport = True, True, transport
             link._scout_recovery_token = recovery_token
             with self.lock:
@@ -1097,6 +1102,8 @@ class NodeManager:
     def supported(self, node_id):
         link = self._link(node_id)
         hello = link.hello if link is not None and link.hello else (self.last.get(node_id) or {}).get("hello")
+        if companion_channels.scope(link, self.country) == frozenset():
+            return False
         return self.allow_scout or not hello or hello.get("board") != "scout-c5"
 
     def use_adapter(self, board):
@@ -1457,7 +1464,9 @@ class NodeManager:
         nodes = tuple((node_id, self.scan_capabilities(node_id),
                        self._entry(node_id)["ble"] and self.ble) for node_id in members)
         additive = frozenset(node_id for node_id in members if self._link(node_id).additive)
-        key = (self.country, nodes, self.bands, air, relayed, additive, self._shared_channels.revision)
+        scopes = {node_id: companion_channels.scope(self._link(node_id), self.country) for node_id in members}
+        key = (self.country, nodes, self.bands, air, relayed, additive, tuple(sorted(scopes.items())),
+               self._shared_channels.revision)
         if key == self._key:
             return
         self._key = key
@@ -1474,6 +1483,17 @@ class NodeManager:
         for group in groups:
             plans.update(planner.make(self.country, group, self.plans, self.version + 1,
                                       bands=self.bands, slow=air, relayed=relayed))
+        # The exclusive local Companion belongs to the additive fallback group.
+        # Constrain that initial plan before sending it or applying a shared
+        # override. Other nodes keep their ordinary country/channel allocation.
+        for node_id, scope in scopes.items():
+            if scope is None:
+                continue
+            plan = plans[node_id]
+            ghz2, ghz5 = planner.bitmaps(item for item in planner.share_of(plan) if item in scope)
+            changed = plan._replace(version=self.version + 1, ghz2=ghz2, ghz5=ghz5)
+            old = self.plans.get(node_id)
+            plans[node_id] = old if old is not None and old._replace(version=changed.version) == changed else changed
         plans = self._shared_channels.apply(plans, self.version + 1)
         if any(plan.version == self.version + 1 for plan in plans.values()):
             self.version += 1
@@ -1902,6 +1922,8 @@ class NodeManager:
         return entry["name"] if entry is not None and entry["name"] else node_id[-4:].upper()
 
     def _error(self, node_id):
+        if self.allow_scout and companion_channels.scope(self._link(node_id), self.country) == frozenset():
+            return IDENTITY_REVIEW
         if not self.supported(node_id):
             return SCOUT_PLATFORM
         if node_id in self.identity_errors:

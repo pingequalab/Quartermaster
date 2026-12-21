@@ -1,0 +1,52 @@
+"""Exact channel limits of the approved Pingequa Companion firmware.
+
+These are firmware capabilities, not a replacement country policy. Always
+intersect them with the host country plan. The table is from radio_core.cpp at
+6ba6936807d00be159541f8cd64d9cb1192e6c97; other C5 firmware keeps its own plan.
+The accepted profile identifies the installed candidate, not remote attestation.
+"""
+
+from quartermaster.nodes.scout_companion import CompanionProfile, SOURCE_COMMIT, TRANSPORT
+from quartermaster.radio import planner
+
+
+_SOURCE = "6ba6936807d00be159541f8cd64d9cb1192e6c97"
+_WORLD = 0x000001fe
+_US = 0x03fffffe
+_EU = 0x000ffffe
+_CN = 0x03e001fe
+_JP = 0x001ffffe
+_RULES = {
+    "01": (11, _WORLD), "AU": (13, _US), "BR": (13, _US),
+    "CA": (11, _US), "CN": (13, _CN), "HK": (13, _US),
+    "IN": (13, _CN), "JP": (14, _JP), "KR": (13, _US),
+    "MX": (11, _US), "NZ": (13, _US), "TW": (11, _US), "US": (11, _US),
+}
+_RULES.update(dict.fromkeys(("AT", "BE", "BG", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR",
+                             "GB", "GR", "HR", "HU", "IE", "IS", "IT", "LI", "LT", "LU", "LV", "MT",
+                             "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK"), (13, _EU)))
+
+
+def channels(country):
+    """Host country channels the exact approved firmware can accept, never more."""
+    top, mask = _RULES.get(country, _RULES["01"])
+    high = {channel for index, channel in enumerate(planner.GHZ5) if mask & (1 << (index + 1))}
+    return frozenset((band, channel) for band, channel in planner.channels(country)
+                     if (band == "2.4" and channel <= top) or (band == "5" and channel in high))
+
+
+def scope(link, country):
+    """None for other radios, a bounded set for verified local Companion, empty if unverified.
+
+    AIR children inherit their hub's transport label, but retain their own
+    firmware's channel rules. A firmware version string alone is insufficient.
+    """
+    if link is None or link.AIR or link.transport != TRANSPORT:
+        return None
+    profile = getattr(link, "companion_profile", None)
+    identity = link.identity or {}
+    if type(profile) is not CompanionProfile or SOURCE_COMMIT != _SOURCE or not profile.valid() or \
+            profile.source_commit != _SOURCE or profile.expected_factory_id != link.node_id or \
+            identity.get("factory") != link.node_id or not profile.matches(link.hello):
+        return frozenset()
+    return channels(country)
