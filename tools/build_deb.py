@@ -137,7 +137,8 @@ def build(out, target="cardputer"):
             # Setup is an explicit administrator action; installation never changes boot files.
             support = app_dir / "tools"
             support.mkdir()
-            for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py"):
+            for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py",
+                         "scout_companion_migrate.py"):
                 copy_linux_text(HERE / "tools" / name, support / name)
             shutil.copytree(HERE / "tools/scout_gpio_trial", support / "scout_gpio_trial")
         if not pi and not compileall.compile_dir(str(app_dir), quiet=1,
@@ -175,6 +176,7 @@ def build(out, target="cardputer"):
             write_linux_text(control / "conffiles", "/etc/quartermaster/display\n")
         else:
             copy_linux_text(HERE / "docs/Scout-Companion.md", doc / "Scout-Companion.md")
+            copy_linux_text(HERE / "docs/Scout-Companion-Migration.md", doc / "Scout-Companion-Migration.md")
         size = sum(f.stat().st_size for f in stage.rglob("*") if f.is_file()) // 1024
         # Gh0st OS supplies firmware for a subset of USB adapters in its own package.
         depends = DEPENDS + ", " + ", ".join(pkg if pi else pkg + " | gh0st-wifi" for pkg in WIFI_FIRMWARE)

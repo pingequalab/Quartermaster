@@ -109,7 +109,7 @@ def test_current_source_versions_are_candidates_and_bundled_versions_are_unchang
         assert 'CONFIG_APP_PROJECT_VER="%s"' % candidate.VERSIONS[profile] in (directory / filename).read_text()
         suffix, version = old[profile]
         assert json.loads((ROOT / "quartermaster/assets/node" / suffix / "quartermaster-node.json").read_text())["version"] == version
-    assert 'set(PROJECT_VER "1.3.3-rc1")' in (directory / "CMakeLists.txt").read_text()
+    assert 'set(PROJECT_VER "1.3.3-rc2")' in (directory / "CMakeLists.txt").read_text()
 
 
 def test_ci_reference_gate_and_current_candidate_builds_are_separate_and_mandatory():

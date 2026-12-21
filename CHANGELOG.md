@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.12~rc5
+
+- **Companion observation timing candidate.** Add negotiated source-clock samples and atomic Wi-Fi observation intervals for Pingequa Companion scanners and compatible native wireless leaves. Queue delay is included in the host's conservative historical-GPS placement checks. Stale sessions are rejected; insufficient timing evidence remains unplaced. Clock requests are bounded and independent of channel-ownership receipts. BLE and legacy leaf records do not gain timing evidence from the extension.
+- **Explicit, reversible CardputerZero migration.** Add a reservation-only boot trial with protected backups, exact source/image references, separate detached and seated trial checks, normal-boot verification and rollback. The approval tool refuses incomplete owned migrations. Installation does not run the migration, alter boot files, reflash Scout, activate Companion or change saved settings. GPS retains its existing UART and power owner.
+- Keep native leaf timing in separate 1.3.3-rc2 and Scout USB 1.3.3-scout.2 candidate builds. Existing bundled firmware and the FLOW2 GPIO timing path remain unchanged. Clock samples are frozen before queuing, scan generations are captured before starting the driver, and wireless packet timestamps are sampled under the output-queue lock.
+- Document the protocol, migration, recovery and separate scanner/hub acceptance sequence. Firmware builds and automated checks do not establish physical GPIO timing, GPS coexistence, hub pairing or long-duration reliability. Stores remain on the published release until hardware acceptance.
+
 ## 1.5.12~rc4
 
 - **Opt-in Pingequa Companion host candidate.** Add a separate CardputerZero-only SYNC-2W connector, explicit host approval, fresh identity checks, bounded recovery and the existing scanner/hub controls. Installation preserves the working FLOW2 profile, Scout firmware, GPS UART and saved settings. Companion observations remain unplaced until firmware queue timing is verified; this is not yet a geolocated wardriving replacement.

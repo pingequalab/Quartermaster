@@ -125,8 +125,9 @@ def test_companion_live_status_uses_actual_counters_and_discloses_unverified_gps
     assert "Top connector · Live" in text
     assert "Data frames" in text and "4,317" in text
     assert "CRC retries" in text and "9" in text
-    assert "Companion record GPS timing is unverified." in text
     assert "Unplaced records have no verified GPS time." in text
+    assert "Companion record GPS timing is unverified." not in text
+    assert "Counters show the last verified status." in text
     assert "power cycle" not in text and "Last boot" not in text
     assert app.cfg == before and app.gps.snapshot() == gps and not source.bus.ports
 
@@ -139,7 +140,8 @@ def test_companion_stale_status_does_not_claim_live(rig, monkeypatch, drawn):
     app.push(scout_link.ScoutLinkStatus(ONE))
     text = screen_text(app, drawn)
     assert "Waiting for status" in text and "Live" not in text
-    assert "Companion record GPS timing is unverified." in text
+    assert "Unplaced records have no verified GPS time." in text
+    assert "Counters show the last verified status." in text
 
 
 def test_companion_retains_role_controls_without_cross_family_firmware_update(rig):

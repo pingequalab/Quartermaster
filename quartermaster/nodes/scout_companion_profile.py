@@ -14,7 +14,7 @@ import stat
 MARKER = "etc/quartermaster/scout-companion.json"
 FLOW_MARKER = "etc/quartermaster/scout-gpio.json"
 PROFILE = {"schema": 1, "profile": "cm0-scout-sync2w-v1", "firmware": "0.4.0-rc",
-           "source_commit": "315d8945975e30eb6d48e6ef66d8e6bbc8e9debf"}
+           "source_commit": "6ba6936807d00be159541f8cd64d9cb1192e6c97"}
 
 
 def _unique(pairs):

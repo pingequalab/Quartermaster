@@ -16,7 +16,7 @@
 static SemaphoreHandle_t done;
 static TaskHandle_t task;
 static seen_t seen;
-#if NODE_SCOUT_GPIO_FLOW
+#if NODE_SCOUT_GPIO_FLOW || NODE_OBSERVATION_CLOCK
 /* A late completion has no batch identity in this semaphore path. Once a
  * timeout occurs, do not regain position confidence merely from another token. */
 static bool scan_timing_ambiguous;
@@ -38,11 +38,17 @@ static uint16_t flags_of(const wifi_ap_record_t *r)
 }
 
 static void results(uint32_t t, uint32_t gen
-#if NODE_SCOUT_GPIO_FLOW
+#if NODE_SCOUT_GPIO_FLOW || NODE_OBSERVATION_CLOCK
                     , uint32_t started, uint32_t finished, bool interval_known
+#endif
+#if NODE_OBSERVATION_CLOCK
+                    , uint32_t clock_generation
 #endif
 )
 {
+#if NODE_OBSERVATION_CLOCK
+    (void)t; /* The interval builder computes the same midpoint for legacy W. */
+#endif
     wifi_ap_record_t r;
     TickType_t wait = pdMS_TO_TICKS(RESULT_WAIT_MS);
     while (esp_wifi_scan_get_ap_record(&r) == ESP_OK) {
@@ -69,6 +75,8 @@ static void results(uint32_t t, uint32_t gen
         if (
 #if NODE_SCOUT_GPIO_FLOW
             interval_known ? uplink_wifi_interval(&w, started, finished, wait) : uplink_wifi(&w, t, wait)
+#elif NODE_OBSERVATION_CLOCK
+            uplink_wifi_observation(&w, started, finished, clock_generation, interval_known, wait)
 #else
             uplink_wifi(&w, t, wait)
 #endif
@@ -103,6 +111,9 @@ static void part(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, 
         return;
     }
     uint32_t t0 = node_ms();
+#if NODE_OBSERVATION_CLOCK
+    uint32_t clock_generation = node_observation_generation();
+#endif
     esp_err_t err = esp_wifi_scan_start(&cfg, false);
     if (err != ESP_OK) {
         node_scan_end();
@@ -128,7 +139,7 @@ static void part(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, 
         bool retired = node.role == ROLE_AIR && (!node.running || node.gen != gen || !node_wifi_allowed());
         if (!retired) {
         uplink_log("scan timed out");
-#if NODE_SCOUT_GPIO_FLOW
+#if NODE_SCOUT_GPIO_FLOW || NODE_OBSERVATION_CLOCK
         if (!scan_timing_ambiguous) {
             uplink_log("scan timing uncertain until node restart");
         }
@@ -137,6 +148,13 @@ static void part(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, 
         }
         esp_err_t stopped = esp_wifi_scan_stop();
         bool completed = xSemaphoreTake(done, pdMS_TO_TICKS(1000));
+#if NODE_OBSERVATION_CLOCK
+        /* An unobserved cancellation can leave a delayed semaphore token.
+         * Do not mistake a later token for proof of a new source interval. */
+        if (!completed) {
+            scan_timing_ambiguous = true;
+        }
+#endif
         if (stopped == ESP_OK || completed) {
             node_scan_end();
         }
@@ -145,6 +163,11 @@ static void part(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, 
     results(t0 + (t1 - t0) / 2, gen
 #if NODE_SCOUT_GPIO_FLOW
             , t0, t1, !scan_timing_ambiguous
+#elif NODE_OBSERVATION_CLOCK
+            , t0, t1, finished && !scan_timing_ambiguous
+#endif
+#if NODE_OBSERVATION_CLOCK
+            , clock_generation
 #endif
     );
 }

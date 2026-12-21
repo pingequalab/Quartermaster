@@ -4,7 +4,8 @@ The GPIO engine runs in a separate process, never a persistent public PTY.
 Transport interruption ends the session. Commands are not replayed across a
 new handshake. GNSS, power rails, boot configuration and driver state are not
 changed here. Observation placement is deliberately unknown until the native
-firmware provides a verified serialization age bound.
+firmware provides negotiated, source-correlated observation timing. The node
+layer, rather than this transport, evaluates that evidence.
 """
 
 from collections import deque
@@ -19,8 +20,8 @@ import sys
 import threading
 import time
 
-from quartermaster.nodes.scout_poll import MAX_OPAQUE, ProtocolError, validate_command
-from quartermaster.nodes.scout_port import native_fields
+from quartermaster.nodes.scout_poll import MAX_OPAQUE, ProtocolError
+from quartermaster.nodes.observation_timing import companion_command as validate_command, companion_fields as native_fields
 
 
 TRANSPORT = "scout-gpio-sync2w-v1"

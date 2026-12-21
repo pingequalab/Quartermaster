@@ -20,10 +20,10 @@ license and origin record with the vendored source.
 * [Pingequa Companion repository](https://github.com/pingequalab/esp32-c5-companion)
 * [Upstream v0.4.0-rc3 release](https://github.com/pingequalab/esp32-c5-companion/releases/tag/v0.4.0-rc3)
 * [Native Quartermaster hub contribution, draft PR 1](https://github.com/pingequalab/esp32-c5-companion/pull/1)
-* [Reviewed hub protocol and limitations](https://github.com/valleytechsolutions/esp32-c5-companion/blob/315d8945975e30eb6d48e6ef66d8e6bbc8e9debf/docs/QM_HUB.md)
+* [Reviewed hub protocol and limitations](https://github.com/valleytechsolutions/esp32-c5-companion/blob/6ba6936807d00be159541f8cd64d9cb1192e6c97/docs/QM_HUB.md)
 
 The companion hub candidate is pinned to source commit
-`315d8945975e30eb6d48e6ef66d8e6bbc8e9debf`. The upstream release alone does
+`6ba6936807d00be159541f8cd64d9cb1192e6c97`. The upstream release alone does
 not contain that draft hub extension. The source reports firmware version
 `0.4.0-rc` in its Quartermaster HELLO, even though the upstream release tag is
 `v0.4.0-rc3`. The host checks the advertised board, factory identity and
@@ -51,17 +51,34 @@ not an always-running public `/run/ttySCOUT0` service. A newly opened transport
 must establish a fresh Quartermaster session. Receiving data from an old
 session does not establish that a new channel assignment is active.
 
-**Observation positions remain unverified in this candidate.** SYNC-2W can
-deliver a correctly framed record that has already waited in a firmware
-queue. The current protocol does not establish a verified upper bound on
-that queue residence for every record. The host therefore marks these
-observations as unplaced rather than assigning the current GPS position to
-an older sighting. A live GPS fix still benefits the other radios, but does
-not make Companion observations equivalent to the existing FLOW2
-coordinate-bearing records. Normal exports and upload rules for records
-without a verified position still apply. A firmware timing proof extension
-and corresponding host validation are needed before claiming GPS-geotagged
-Companion wardriving equivalence.
+**Timed Wi-Fi observations require matching firmware and fresh evidence.**
+The optional `obsclock1` extension puts the source scan interval, source boot
+identity and negotiated session in one checksummed record. Correlated clock
+samples let the host map that interval to its own monotonic history even when
+the record has waited in the C5 or hub queue. The source interval is not
+rewritten during relaying. See the [wire contract](../firmware/PROTOCOL.md#observation-clock-evidence-obsclock1).
+
+Each source needs two consistent fresh samples. The host includes request
+roundtrip, millisecond quantization and an explicit 10,000 ppm clock-rate
+assumption in the interval bounds. It retains the one-second placement
+uncertainty ceiling and 15-second maximum observation age. It does not attach
+the current GPS position to a delayed sighting. Historical GPS must also
+satisfy the existing position checks. A broad firmware scan can produce an
+interval too wide to place; the host does not conceal that by substituting a
+midpoint. No scan dwell or channel policy is changed to make timing pass.
+
+Probes share a maximum four-per-second budget per physical connection, with
+one outstanding request, fair rotation across sources and roughly two-second
+refreshes. Busy or slow links can lose timing eligibility without receiving
+invented positions. Stale session, future and provably old records are rejected.
+Otherwise unresolved observations remain unplaced with unknown age. BLE and
+legacy leaves behind Companion remain unplaced because this extension does
+not establish their RF observation time. Existing upload eligibility rules
+still apply. The transport's `placement=unverified` field describes transport
+evidence, not the result of this per-record application/GPS evaluation.
+
+These checks are implemented and tested in software. Their rate assumption,
+real queue behavior and GPS coexistence still require physical acceptance.
 
 ## Why a working FLOW2 setup cannot be switched automatically
 
@@ -85,12 +102,13 @@ configuration that frees the C5 pins while retaining display, keyboard, GPS,
 audio and ordinary USB behavior. Removing a marker alone does not release
 hardware ownership.
 
-The first migration therefore needs its own verified boot and rollback plan.
-This candidate does not provide a generic boot-edit recipe for arbitrary
-CardputerZero images. Preserve the known-working setup and its recovery
-receipt until the candidate has passed the complete hardware acceptance
-sequence. Do not replace the existing FLOW2 firmware while the host is still
-configured to communicate with it.
+The [Companion migration guide](Scout-Companion-Migration.md) provides an
+explicit transaction for the pinned CardputerZero image, with protected
+firmware/host backups, a reservation-only one-time boot trial, separate
+detached and seated boot acceptance, later normal-boot verification and
+rollback. It is not a generic recipe for arbitrary images. Its commands do
+not reboot, drive pins, open GPS or flash Scout. Preserve the working setup
+and recovery receipt throughout the separate firmware and host procedure.
 
 For developers preparing that migration, the existing
 `tools/scout_gpio_trial/scout-header-reserve.dts` describes the reservation
@@ -123,11 +141,13 @@ Only after a separately reviewed host migration and installation of the
 reviewed Scout firmware, the administrator can approve this profile:
 
 ```sh
-cd /usr/share/APPLaunch/apps/quartermaster && sudo python3 tools/scout_companion_setup.py --approve --firmware-source 315d8945975e30eb6d48e6ef66d8e6bbc8e9debf
+cd /usr/share/APPLaunch/apps/quartermaster && sudo python3 tools/scout_companion_setup.py --approve --firmware-source 6ba6936807d00be159541f8cd64d9cb1192e6c97
 ```
 
 Approval checks that applications are closed, no boot trial is pending, the
-old FLOW2 marker is absent and the transport prerequisites pass. It writes
+old FLOW2 marker is absent and the transport prerequisites pass. When an
+owned migration exists, its normal-boot verification and unchanged artifacts
+must also pass. Approval writes
 one exact root-owned marker with mode 0644 under a protected
 `/etc/quartermaster` directory. It uses the same administrative transaction
 lock as the existing Scout setup. It does not overwrite another profile or
@@ -156,6 +176,10 @@ records. It does not simultaneously run its own local Wi-Fi or Bluetooth
 scan. GPS can continue independently in either role.
 
 The hub extension supports existing native Quartermaster direct leaves.
+Positioned Wi-Fi records through the Companion hub require the separate
+native `obsclock1` leaf candidate and current clock evidence. Older leaves
+can deliver records but remain unplaced through Companion. Channel sharing
+separately requires `coord1` and fresh ownership receipts.
 ESP-NOW support in unrelated firmware does not make that firmware a
 compatible leaf. Companion AIR leaf mode, multi-hop routing and third-party
 protocol translation are not implemented by this contribution.
@@ -215,8 +239,10 @@ Quartermaster hub. It does not implement the native Quartermaster wireless
 AIR leaf role, multihop relay or the native hub's third-party wireless
 protocols. Its separate background ESP-NOW broadcast is not native leaf
 pairing. Existing Quartermaster leaf firmware remains necessary for this
-hub candidate. Migrating every C5 node before those roles and observation
-timing are implemented would remove existing functionality.
+hub candidate. Migrating every C5 node before those wireless roles are
+implemented would remove existing functionality. Matching native leaf timing
+is a separate candidate; the bundled node updater is not replaced by this
+host update.
 
 Other ESP32 families need their own hardware abstraction and builds. The
 currently supported C3, C6 and S3 node images remain 2.4 GHz devices; only C5

@@ -39,6 +39,9 @@ enum { PORT_USB, PORT_UART, PORT_GPIO, PORTS, PORT_UNKNOWN = -1, PORT_SCOUT = -2
 typedef struct {
     char kind;
     uint32_t t;
+#if NODE_OBSERVATION_CLOCK
+    uint32_t clock_generation, observation_start, observation_end;
+#endif
 #if NODE_SCOUT_GPIO_FLOW
     uint32_t epoch, uncertainty;
 #endif
@@ -52,6 +55,9 @@ typedef struct {
         } a;
         char text[LOG_MAX + 1];
         char coord_token[17];
+#if NODE_OBSERVATION_CLOCK
+        observation_sample_t clock;
+#endif
         wire_cluster_t c;
         wire_node_t n;
         wire_joiner_t j;
@@ -142,6 +148,21 @@ static void write_rec(const rec_t *r)
     switch (r->kind) {
     case 'W':
         n = proto_wifi(line, sizeof(line), seq++, node_ms() - r->t, &r->w);
+#if NODE_OBSERVATION_CLOCK
+        if (n > 0 && r->clock_generation) {
+            char timed[PROTO_LINE_MAX + 1];
+            int m = node_observation_line(timed, sizeof(timed), r->clock_generation,
+                                          r->observation_start, r->observation_end, line, (size_t)n);
+            if (m < 0) {
+                __atomic_add_fetch(&node.dropped, 1, __ATOMIC_RELAXED);
+                return;
+            }
+            if (m > 0) {
+                memcpy(line, timed, (size_t)m + 1);
+                n = m;
+            }
+        }
+#endif
         break;
     case 'B':
         n = proto_ble(line, sizeof(line), seq++, node_ms() - r->t, &r->b);
@@ -161,6 +182,11 @@ static void write_rec(const rec_t *r)
     case 'Q':
         n = node_coord_line(line, sizeof(line), r->coord_token);
         break;
+#if NODE_OBSERVATION_CLOCK
+    case 'T':
+        n = observation_clock_reply(line, sizeof(line), &r->clock);
+        break;
+#endif
     case 'H': {
         proto_hello_t h;
         node_hello(&h);
@@ -588,6 +614,32 @@ bool uplink_wifi(const proto_wifi_t *w, uint32_t t, TickType_t wait)
 #endif
     return put(&r, wait);
 }
+
+#if NODE_OBSERVATION_CLOCK
+bool uplink_wifi_observation(const proto_wifi_t *w, uint32_t start, uint32_t end,
+                             uint32_t generation, bool known, TickType_t wait)
+{
+    uint32_t span = end - start;
+    rec_t r = {.kind = 'W', .t = start + span / 2, .w = *w,
+               .observation_start = start, .observation_end = end,
+               .clock_generation = known && span < UINT32_C(0x80000000) ? generation : 0};
+    return put(&r, wait);
+}
+
+void uplink_clock(const observation_sample_t *sample)
+{
+    rec_t r = {.kind = 'T', .clock = *sample};
+    /* A correlated sample should not wait behind a full observation batch.
+     * Keep the existing capacity and every admitted observation intact. */
+    if (xQueueSendToFront(queue, &r, 0) == pdTRUE) {
+        if (node.role == ROLE_AIR) {
+            air_clock_queued();
+        }
+    } else {
+        __atomic_add_fetch(&node.dropped, 1, __ATOMIC_RELAXED);
+    }
+}
+#endif
 
 #if NODE_SCOUT_GPIO_FLOW
 bool uplink_wifi_interval(const proto_wifi_t *w, uint32_t start, uint32_t end, TickType_t wait)

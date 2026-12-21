@@ -185,8 +185,8 @@ Installing the host does not flash a board, and a generic node image is not a Sc
 the existing wireless transport remain unchanged. Physical acceptance of the new coordinated cluster
 path is separate from protocol and software tests.
 
-Candidate outputs are separately versioned: generic native nodes use `1.3.3-rc1`, Scout native USB uses
-`1.3.3-scout.1`, and Scout GPIO uses `1.3.3-scout-gpio-exp.1`. Existing bundled flasher images and the
+Candidate outputs are separately versioned: generic native nodes use `1.3.3-rc2`, Scout native USB uses
+`1.3.3-scout.2`, and Scout GPIO uses `1.3.3-scout-gpio-exp.1`. Existing bundled flasher images and the
 published GPIO equivalence reference remain unchanged. Building a candidate neither replaces those
 assets nor establishes successful physical flashing, radio reception or cluster reliability.
 
@@ -250,6 +250,76 @@ Maximum-width valid messages fit the existing transport bounds: a native `@Q` is
 `@Q` 116 bytes, a direct `#COORD` 67 bytes and its `#TO` envelope 83 bytes, including checked framing and
 newline. The 240-byte GPIO limit and 96-byte leaf command buffer remain unchanged. Scout carries `Q` as
 opaque priority control; it does not rewrite its fields as observation ages or attach GPS data to it.
+
+### Observation clock evidence (`obsclock1`)
+
+This optional capability adds source-clock evidence without changing ordinary `W`/`B` framing,
+pairing, radio protection or `coord1` assignment receipts. It is present in the separate native
+1.3.3-rc2 and Scout USB 1.3.3-scout.2 candidates. The existing FLOW2 GPIO observation protocol and
+bundled firmware do not acquire this extension. Companion hub firmware forwards these records
+unchanged; legacy leaves still communicate, but cannot acquire source-clock evidence through it.
+
+The checked command and response bodies are:
+
+```text
+#CLOCK,<session16>,<token16>*HH\n
+@T,1,<session16>,<token16>,<boot8>,<uptime8>*HH\n
+```
+
+Session and request token are exactly 16 lowercase hexadecimal characters and must be nonzero.
+Boot is a nonzero eight-character lowercase hexadecimal incarnation identifier. Uptime is eight
+lowercase hexadecimal characters representing the source's wrapping millisecond clock. `T` has
+no observation sequence number. A leaf command uses the existing `TO,<node_id>,CLOCK,...` form;
+its reply uses the existing `R,<node_id>,@T,...` envelope. The reply is sampled while handling the
+command and retains that sample through all queues. A new request never restamps an old reply.
+
+Native clock replies enter the front of the existing uplink queue without evicting observations.
+When a fresh clock command arrives in an AIR acknowledgement, the node allows up to ten
+milliseconds for the reply to become available, within the existing 150 ms handover budget.
+This also applies to an empty polling exchange; a poll does not consume the next data sequence.
+Full queues, a busy peer, RF loss or sustained output backlog can still prevent a timely reply.
+The host keeps the same timing limits and leaves observations unplaced when proof is missing.
+
+After successful negotiation, a Wi-Fi observation with known source timing uses:
+
+```text
+@O,1,<session16>,<boot8>,<earliest8>,<latest8>,W,<unchanged W fields>*HH\n
+```
+
+The ordinary Wi-Fi fields, including its sequence number and original age field, follow `W,`
+without a nested `@` or inner checksum. The usual outer checksum covers the entire body. The
+source interval contains the complete driver scan that supplied the record; it is not the
+serial arrival time or an assumed exact RF midpoint. Relaying preserves the complete interval,
+session and source boot. It does not add hub queue time to the embedded legacy age or rewrite
+the source clock. The host computes conservative age from the mapped interval when available.
+
+Native firmware captures the timing generation before starting the driver and checks it again
+when serializing. PLAN, START, STOP and explicit role changes retire old negotiation. A batch
+from a retired generation can emit ordinary `W`, but cannot be labeled with a new session.
+Cancelled scans without unambiguous completion do not produce trusted intervals. An unresolved
+late-completion ambiguity remains latched until firmware restart; the host cannot clear it by
+sending another clock token. Companion also retires timing on accepted plan changes, session
+exit, transport detach, host timeout and radio-ownership loss.
+
+The host needs two consistent correlated samples per source. Each mapping includes full request
+roundtrip, timestamp quantization and an explicit 10,000 ppm rate assumption. It limits a reply
+to 500 ms roundtrip, anchor age to five seconds, mapped observation age to 15 seconds and total
+placement uncertainty to one second. It schedules at most four probes per second per physical
+connection, one pending at a time, fairly across sources, with roughly two-second per-source
+refreshes. Ordinary controls take priority and idle applications do not probe. A larger cluster
+or slow link may not maintain fresh evidence for every source; that produces unplaced records,
+not fabricated positions or unbounded control traffic.
+
+Timing evidence and current historical GPS must both pass before a record receives a position.
+Missing or over-wide timing remains unplaced. Provably stale, future or pre-session records are
+discarded. Bluetooth has no `O` envelope in this extension. Its existing ordinary native USB/hub
+behavior remains separate, while Companion-routed BLE and legacy leaf records remain unplaced.
+The policy assumes wireless leaves travel with the host; timing cannot prove physical colocation.
+
+The existing bounds remain: 240-byte host lines, 210-byte native air records and 96-byte leaf
+commands. Maximum-width atomic Wi-Fi and relay records are tested against these limits. Clock
+and interval metadata must never be emitted as separate pieces that could attach to another
+observation. No change to scan channels, dwell times or GPS ownership is required by this extension.
 
 ### Radio
 

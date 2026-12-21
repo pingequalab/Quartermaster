@@ -50,6 +50,39 @@ static wire_button_t button;
 static unsigned flash_mb, psram_mb;
 static const char *board = CHIP_NAME;
 static coord_t coordination;
+#if NODE_OBSERVATION_CLOCK
+static observation_clock_t observation_clock;
+static uint8_t observation_role;
+
+static void reset_observation_clock(void)
+{
+    portENTER_CRITICAL(&node.lock);
+    observation_clock_reset(&observation_clock);
+    portEXIT_CRITICAL(&node.lock);
+}
+
+uint32_t node_observation_generation(void)
+{
+    portENTER_CRITICAL(&node.lock);
+    uint32_t generation = observation_clock.session[0] && observation_role == node.role ?
+                          observation_clock.generation : 0;
+    portEXIT_CRITICAL(&node.lock);
+    return generation;
+}
+
+int node_observation_line(char *out, size_t cap, uint32_t generation, uint32_t start, uint32_t end,
+                          const char *native, size_t length)
+{
+    observation_clock_t state;
+    portENTER_CRITICAL(&node.lock);
+    state = observation_clock;
+    if (observation_role != node.role) {
+        state.session[0] = 0;
+    }
+    portEXIT_CRITICAL(&node.lock);
+    return observation_clock_envelope(out, cap, &state, generation, start, end, native, length);
+}
+#endif
 
 uint32_t node_ms(void)
 {
@@ -134,6 +167,9 @@ void node_hello(proto_hello_t *h)
     h->psram_mb = psram_mb;
     h->board = board;
     h->caps = node.no_ble ? CHIP_CAPS "+espnow+coord1" : CHIP_CAPS "+ble+espnow+coord1";
+#if NODE_OBSERVATION_CLOCK
+    h->caps = node.no_ble ? CHIP_CAPS "+espnow+coord1+obsclock1" : CHIP_CAPS "+ble+espnow+coord1+obsclock1";
+#endif
 #if NODE_SCOUT_GPIO_FLOW
     h->caps = node.no_ble ? CHIP_CAPS "+espnow+gpio-flow2+coord1" : CHIP_CAPS "+ble+espnow+gpio-flow2+coord1";
 #endif
@@ -252,6 +288,9 @@ static bool save_led(const proto_led_t *l)
 static void set_plan(const proto_plan_t *p)
 {
     portENTER_CRITICAL(&node.lock);
+#if NODE_OBSERVATION_CLOCK
+    observation_clock_reset(&observation_clock);
+#endif
     node.plan = *p;
     node.plan_gen++;
     node.gen++;
@@ -261,6 +300,9 @@ static void set_plan(const proto_plan_t *p)
 
 static void start(void)
 {
+#if NODE_OBSERVATION_CLOCK
+    reset_observation_clock();
+#endif
     if (!have_plan) {
         proto_plan_t p;
         proto_default_plan(&p, stored_cc);
@@ -281,6 +323,9 @@ static void start(void)
 static void stop(void)
 {
     node.running = false;
+#if NODE_OBSERVATION_CLOCK
+    reset_observation_clock();
+#endif
     ble_set(false);
     scan_stop();
 }
@@ -395,7 +440,25 @@ static void command(proto_cmd_t *c, bool remote)
             }
             snprintf(detail, sizeof(detail), "%lu", (unsigned long)p.version);
         }
-    } else if (strcmp(c->name, "COORD") == 0) {
+    }
+#if NODE_OBSERVATION_CLOCK
+    else if (strcmp(c->name, "CLOCK") == 0) {
+        observation_sample_t sample;
+        portENTER_CRITICAL(&node.lock);
+        bool accepted = observation_clock_request(&observation_clock, c, node_ms(), &sample);
+        if (accepted) {
+            observation_role = node.role;
+        }
+        portEXIT_CRITICAL(&node.lock);
+        if (accepted) {
+            uplink_clock(&sample); /* The sample is frozen before any output queue. */
+        } else {
+            uplink_ack(c->name, false, "args");
+        }
+        return;
+    }
+#endif
+    else if (strcmp(c->name, "COORD") == 0) {
         char token[17];
         portENTER_CRITICAL(&node.lock);
         err = coord_request(&coordination, c, node_ms(), node.plan.version, node.role == ROLE_AIR, token);
@@ -429,12 +492,18 @@ static void command(proto_cmd_t *c, bool remote)
             }
         }
     } else if (strcmp(c->name, "HUB") == 0) {
+#if NODE_OBSERVATION_CLOCK
+        reset_observation_clock();
+#endif
         uint8_t home, key[WIRE_KEY];
         if (!(err = wire_hub_args(c, &home, key)) && !(err = hub_begin(home, key))) {
             snprintf(detail, sizeof(detail), "%u", home);
         }
         memset(key, 0, sizeof(key));
     } else if (strcmp(c->name, "USB") == 0) {
+#if NODE_OBSERVATION_CLOCK
+        reset_observation_clock();
+#endif
         if (node.role == ROLE_HUB) {
             node_run(false);
             hub_end();
@@ -442,6 +511,9 @@ static void command(proto_cmd_t *c, bool remote)
     } else if (strcmp(c->name, "UNPAIR") == 0) {
         air_unpair();
     } else if (strcmp(c->name, "AIR") == 0) {
+#if NODE_OBSERVATION_CLOCK
+        reset_observation_clock();
+#endif
         if (node.role == ROLE_HUB) {
             node_run(false);
             hub_end();
@@ -576,6 +648,9 @@ static const char *crash_name(esp_reset_reason_t r)
 void app_main(void)
 {
     coord_init(&coordination, esp_random());
+#if NODE_OBSERVATION_CLOCK
+    observation_clock_init(&observation_clock, coordination.boot);
+#endif
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();

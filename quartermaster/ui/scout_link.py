@@ -231,10 +231,11 @@ class ScoutLinkStatus(Screen):
             c.text((10, y), label, font("ui", 10), MUTED)
             c.text_right(W - 12, y, "—" if value is None else "{:,}".format(value), font("mono", 10), TEXT)
         c.text((10, TOP + 106), automatic["detail"] if automatic else ui_message("Recovery required. No automatic retry.") if interrupted else
-               ui_message("Companion record GPS timing is unverified.") if companion else
+               ui_message("Unplaced records have no verified GPS time.") if companion else
                ui_message("Queue retries are not a lost-record count."), font("ui", 9), AMBER if interrupted else MUTED, width=W - 20)
         failure = _FAILURES.get(status.get("failure_reason")) if interrupted else None
         c.text((10, TOP + 119), ui_message("Last fault · ") + failure if failure else
                ui_message("Counters show the last verified status.") if interrupted and sampled is not None else
                ui_message("No cached status is available.") if interrupted else
+               ui_message("Counters show the last verified status.") if companion else
                ui_message("Unplaced records have no verified GPS time."), font("ui", 9), MUTED)

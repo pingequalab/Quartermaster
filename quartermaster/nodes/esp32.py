@@ -9,6 +9,7 @@ which an AirLink per wireless node reads as a NodeLink reads its port, and their
 """
 
 from collections import deque
+import math
 import os
 from pathlib import Path
 import secrets
@@ -16,6 +17,7 @@ import threading
 import time
 
 from quartermaster.alerts import dragon_link
+from quartermaster.nodes import observation_timing
 from quartermaster.radio import planner
 from quartermaster.radio.wifi import band_of, security_label
 from quartermaster.system import faults, hardware
@@ -38,7 +40,7 @@ NODE_RETRY_SECONDS = 10.0
 BRIDGE_SECONDS = 15.0
 PROTOCOL = "1"
 SEQUENCED = ("W", "B", "S", "A", "L", "C", "N", "J")
-REMOTE = ("HELLO", "PLAN", "IDENT", "LED", "REBOOT", "COORD")
+REMOTE = ("HELLO", "PLAN", "IDENT", "LED", "REBOOT", "COORD", "CLOCK")
 PLAN_FIELDS = ("args", "version", "country", "bitmap", "time", "ble")
 _EVIDENCE_CURRENT = object()
 HUB_CHANNEL = "6"
@@ -327,6 +329,9 @@ class NodeLink:
         self._batch_generation = None
         self._priority_control_seq = self._priority_control_uptime = None
         self._priority_states = {}
+        self._observation_clock = observation_timing.SourceClock()
+        self._clock_next = 0.0
+        self._clock_cursor = 0
 
     @property
     def node_id(self):
@@ -346,11 +351,67 @@ class NodeLink:
             if accepts is not None and not accepts(line):
                 self.notes.append((self.clock(), "Command unavailable on experimental link"))
                 return False
+            if name in ("PLAN", "START", "STOP", "HUB", "USB", "AIR", "REBOOT"):
+                self._timing_reset()
             self._outbox.append(line)
             if self._idle_wake is not None:
                 self._idle_wake.set()
             return True
         return False
+
+    def _timing_context(self):
+        """A fresh host recording and source identity are separate from COORD."""
+        hello = self.hello or {}
+        capabilities = hello.get("capabilities", ())
+        enabled = observation_timing.CAPABILITY in capabilities and self.transport != "scout-gpio-poll-v2"
+        identity = (hello.get("id"), hello.get("firmware"), hello.get("board"), tuple(capabilities))
+        owner = getattr(self.listener, "owner", None)
+        generation = getattr(self.listener, "recording_generation", None)
+        epoch = (generation, id(owner)) if enabled and owner is not None else None
+        clock = self._observation_clock
+        if clock.epoch != epoch or clock.identity != identity:
+            clock.reset(epoch, getattr(self.listener, "_recording_started", None), identity)
+        return enabled
+
+    def _timing_reset(self):
+        clock = self._observation_clock
+        clock.reset(clock.epoch, clock.started, clock.identity)
+
+    def _timing_tick(self, now):
+        """Fair, bounded clock evidence traffic; it never waits for a response."""
+        sources = (self, *self.riders)
+        for source in sources:
+            source._timing_context()
+            source._observation_clock.expire(now)
+        if self._outbox or now < self._clock_next or \
+                any(source._observation_clock.pending is not None for source in sources):
+            return
+        for step in range(len(sources)):
+            index = (self._clock_cursor + step) % len(sources)
+            source = sources[index]
+            if source.closed or not source.ready:
+                continue
+            request = source._observation_clock.request(now)
+            if request is None:
+                continue
+            self._clock_cursor = (index + 1) % len(sources)
+            self._clock_next = now + observation_timing.PROBE_SPACING
+            if not source.send("CLOCK", *request):
+                source._observation_clock.pending = None
+            return
+
+    def _timing_sent(self, line, now):
+        # Called before the physical write, including all later worker/relay
+        # queues in the measured roundtrip. Do not use the hub's device clock.
+        if not (line.startswith(b"#CLOCK,") or b",CLOCK," in line):
+            return
+        fields = line[1:line.rfind(b"*")].decode("ascii").split(",")
+        source = self
+        if fields[0] == "TO" and len(fields) == 5:
+            source = next((rider for rider in self.riders if rider.node_id == fields[1]), None)
+            fields = fields[2:]
+        if source is not None and len(fields) == 3 and fields[0] == "CLOCK":
+            source._observation_clock.sent(fields[1], fields[2], now)
 
     def start(self):
         self._thread = threading.Thread(target=self._run, daemon=True, name="node-" + os.path.basename(self.path))
@@ -409,6 +470,7 @@ class NodeLink:
 
     def _drain(self):
         while self._outbox:
+            self._timing_sent(self._outbox[0], self.clock())
             self.port.write(self._outbox[0])
             self._outbox.popleft()
             self.said = self.clock()
@@ -488,6 +550,7 @@ class NodeLink:
         if now - self.heard >= SILENT_SECONDS:
             self._close(SILENT)
             return False
+        self._timing_tick(now)
         if now - self.said >= HELLO_SECONDS and not self._outbox:
             self.send("HELLO")
         return True
@@ -530,6 +593,10 @@ class NodeLink:
             if not (line.startswith(b"@R,") and self.listener is not None and self.listener.garbled(self, line[3:15])):
                 self.bad += 1
             return
+        if len(line) + 1 > observation_timing.MAX_LINE and (fields[0] in ("T", "O") or
+                fields[0] == "R" and len(fields) > 2 and fields[2] in ("@T", "@O")):
+            self.bad += 1
+            return
         if fields[0] == "R":
             self._identity_next = None
             if self.ready and self.listener is not None and len(fields) > 3 and fields[2][:1] == "@":
@@ -542,8 +609,22 @@ class NodeLink:
 
     def _fields(self, fields, now, metadata=None):
         kind = fields[0]
+        timing_metadata = None
         evidence_generation = getattr(self.listener, "recording_generation", None) \
             if self._input_generation is _EVIDENCE_CURRENT else self._input_generation
+        if kind in ("T", "O"):
+            self._identity_next = None
+            if evidence_generation != getattr(self.listener, "recording_generation", None) or \
+                    not self._timing_context():
+                return
+            if kind == "T":
+                self._observation_clock.receive(fields, now)
+                return
+            timing_metadata = self._observation_clock.observation(fields, now)
+            if timing_metadata is None:
+                return
+            fields = fields[6:]
+            kind = fields[0]
         if kind == "Q":
             # Correlated control receipts must not disturb observation order:
             # a delayed Wi-Fi record is not a restarted leaf.
@@ -647,7 +728,24 @@ class NodeLink:
             if self.LATE_MS is not None and record["age_ms"] > self.LATE_MS:
                 self.late += 1
                 return
-            if metadata is not None:
+            companion = self.transport == "scout-gpio-sync2w-v1" or \
+                "compat" in (self.hello or {}).get("capabilities", ()) or \
+                self.AIR and "compat" in (self.hub.hello or {}).get("capabilities", ())
+            if timing_metadata is not None:
+                record.update(metadata or {})
+                record.update(timing_metadata)
+                record["transport_source"] = self.node_id
+                record["transport_hub"] = self.hub.node_id if self.AIR else self.node_id
+            elif companion or kind == "W" and self._timing_context():
+                # Negotiation gaps, unknown BLE and legacy leaves never borrow
+                # arrival GPS on Companion. Native USB/AIR B keeps its existing
+                # legacy age policy; obsclock1 does not certify BLE timing.
+                # An O proof is atomic with this one W body only.
+                record.update(metadata or {})
+                record["position_unknown"] = True
+                record["transport_source"] = self.node_id
+                record["transport_hub"] = self.hub.node_id if self.AIR else self.node_id
+            elif metadata is not None:
                 record.update(metadata)
                 record["transport_source"] = self.node_id
                 record["transport_hub"] = self.hub.node_id if self.AIR else self.node_id
@@ -661,6 +759,13 @@ class NodeLink:
                 else:
                     record["position_unknown"] = True
             record["heard"], record["air"] = now - record["age_ms"] / 1000.0, self.AIR
+            if timing_metadata is not None:
+                if timing_metadata["position_unknown"]:
+                    record["heard"] = record["age_ms"] = None
+                    record["observation_age_unknown"] = True
+                else:
+                    record["heard"] = timing_metadata["observation_oldest_monotonic"]
+                    record["age_ms"] = math.ceil(max(0.0, now - record["heard"]) * 1000)
             generation = evidence_generation
             if generation != self._batch_generation:
                 self._wifi, self._ble, self._batch_at = [], [], None
@@ -690,7 +795,8 @@ class NodeLink:
         self._wifi, self._ble, self._batch_at = [], [], None
         now = self.clock()
         for record in wifi + ble:
-            record["lag"] = max(0.0, now - record.pop("heard"))
+            heard = record.pop("heard")
+            record["lag"] = None if heard is None else max(0.0, now - heard)
         if self.listener is not None and (wifi or ble):
             if self._batch_generation is None:
                 self.listener.sightings(self, wifi, ble)
@@ -702,6 +808,9 @@ class NodeLink:
             return
         self.closed = True
         self.error = error
+        self._observation_clock.reset()
+        for source in self.riders:
+            source._observation_clock.reset()
         self._outbox.clear()
         try:
             self.port.close()
@@ -738,6 +847,8 @@ class AirLink(NodeLink):
 
     def send(self, name, *args):
         if name in REMOTE and not self.hub.closed:
+            if name in ("PLAN", "REBOOT"):
+                self._timing_reset()
             return self.hub.send("TO", self.id, name, *args)
         return False
 

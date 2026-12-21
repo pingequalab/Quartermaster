@@ -15,9 +15,11 @@ import sys
 
 if __package__:
     from . import scout_gpio_setup as setup
+    from . import scout_companion_migrate as migration
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import scout_gpio_setup as setup
+    import scout_companion_migrate as migration
 
 from quartermaster.nodes import scout_companion_profile as profile
 
@@ -31,6 +33,7 @@ def prerequisites(paths):
     for name in ("tryboot.txt", "autoboot.txt"):
         setup.require(not setup.lexists(paths.boot / name),
                       "A boot trial is present; finish or remove it through its owner first")
+    migration.approval_ready(paths)
     return preflight(cardputer=True, root=paths.root)
 
 

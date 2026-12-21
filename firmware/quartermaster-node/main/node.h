@@ -8,6 +8,9 @@
 #include "proto.h"
 #include "wire.h"
 #include "profile.h"
+#if NODE_OBSERVATION_CLOCK
+#include "observation_clock.h"
+#endif
 #if NODE_SCOUT_GPIO_FLOW
 #include "scout_backlog.h"
 #endif
@@ -49,6 +52,14 @@ bool node_wifi_allowed(void);
 bool node_scan_begin(uint32_t generation);
 void node_scan_end(void);
 int node_coord_line(char *out, size_t cap, const char *token);
+#if NODE_OBSERVATION_CLOCK
+uint32_t node_observation_generation(void);
+int node_observation_line(char *out, size_t cap, uint32_t generation, uint32_t start, uint32_t end,
+                          const char *native, size_t length);
+bool uplink_wifi_observation(const proto_wifi_t *w, uint32_t start, uint32_t end,
+                             uint32_t generation, bool known, TickType_t wait);
+void uplink_clock(const observation_sample_t *sample);
+#endif
 bool node_save(const char *key, const void *d, size_t n);
 size_t node_load(const char *key, void *d, size_t cap);
 void node_erase(const char *key);
@@ -131,6 +142,9 @@ void air_init(size_t outbox);
 void air_begin(void);
 void air_end(void);
 bool air_line(const char *line, size_t n);
+#if NODE_OBSERVATION_CLOCK
+void air_clock_queued(void);
+#endif
 void air_handover(void);
 bool air_linked(void);
 void air_unpair(void);

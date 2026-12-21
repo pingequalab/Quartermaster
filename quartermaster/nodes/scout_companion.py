@@ -18,10 +18,10 @@ from quartermaster.system import hardware
 
 TRANSPORT = "scout-gpio-sync2w-v1"
 PORT = "/run/quartermaster/scout-companion"
-SOURCE_COMMIT = "315d8945975e30eb6d48e6ef66d8e6bbc8e9debf"
+SOURCE_COMMIT = "6ba6936807d00be159541f8cd64d9cb1192e6c97"
 FIRMWARE = "0.4.0-rc"
 _REQUIRED = frozenset(("wifi24", "wifi5", "compat", "noled", "espnow", "hub"))
-_OPTIONAL = frozenset(("ble", "coord1"))
+_OPTIONAL = frozenset(("ble", "coord1", "obsclock1"))
 
 
 @dataclass(frozen=True)

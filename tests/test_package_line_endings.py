@@ -36,7 +36,7 @@ def crlf_checkout(tmp_path, monkeypatch):
     (assets / "node.bin").write_bytes(BINARY)
     support = source / "tools"
     support.mkdir()
-    for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py"):
+    for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py", "scout_companion_migrate.py"):
         (support / name).write_bytes(b'"""Package fixture."""\r\n')
     (support / "scout_gpio_trial").mkdir()
     (support / "scout_gpio_trial/scout-header-reserve.dtbo").write_bytes(BINARY)
@@ -46,6 +46,7 @@ def crlf_checkout(tmp_path, monkeypatch):
     (pictures.parent / "waveshare-preview.png").write_bytes(BINARY)
     (source / "docs/diy.md").write_bytes(b"DIY guide\r\n")
     (source / "docs/Scout-Companion.md").write_bytes(b"Companion guide\r\n")
+    (source / "docs/Scout-Companion-Migration.md").write_bytes(b"Migration guide\r\n")
     monkeypatch.setattr(build_deb, "HERE", source)
     return source
 
@@ -66,8 +67,9 @@ def check_stage(stage, target, source):
                        "usr/lib/tmpfiles.d/quartermaster.conf"]
         assert (stage / "usr/share/APPLaunch/share/images/quartermaster.png").read_bytes() == \
             (source / "packaging/icon-launcher.png").read_bytes()
-        for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py"):
+        for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py", "scout_companion_migrate.py"):
             assert b"\r" not in (app / "tools" / name).read_bytes()
+        assert b"\r" not in (stage / "usr/share/doc/quartermaster/Scout-Companion-Migration.md").read_bytes()
         assert (app / "tools/scout_gpio_trial/scout-header-reserve.dtbo").read_bytes() == BINARY
     for name in text_files:
         data = (stage / name).read_bytes()

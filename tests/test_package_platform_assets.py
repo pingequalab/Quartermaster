@@ -81,12 +81,13 @@ def test_debian_package_keeps_standard_node_images_and_limits_scout_to_cardputer
                    for member in contents if member.isfile()}
         files = {name[len(prefix):]: data for name, data in shipped.items() if name.startswith(prefix)}
     setup = app + "/tools/"
-    for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py", "scout_gpio_trial/manifest.json",
+    for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py", "scout_companion_migrate.py", "scout_gpio_trial/manifest.json",
                  "scout_gpio_trial/scout-header-reserve.dtbo"):
         assert (setup + name in shipped) is (target == "cardputer")
     assert not any(name.startswith("boot/") or name == "etc/quartermaster/scout-gpio.json" for name in shipped)
     assert "etc/quartermaster/scout-companion.json" not in shipped
     assert ("usr/share/doc/quartermaster/Scout-Companion.md" in shipped) is (target == "cardputer")
+    assert ("usr/share/doc/quartermaster/Scout-Companion-Migration.md" in shipped) is (target == "cardputer")
     vendor = {name: value for name, value in files.items() if name.startswith("vendor/pingequa_sync2w/")
               and not name.endswith(".pyc")}
     assert bool(vendor) is (target == "cardputer")

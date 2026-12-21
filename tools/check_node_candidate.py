@@ -8,7 +8,7 @@ from pathlib import Path
 import struct
 
 
-VERSIONS = {"standard": "1.3.3-rc1", "scout": "1.3.3-scout.1", "scout-gpio": "1.3.3-scout-gpio-exp.1"}
+VERSIONS = {"standard": "1.3.3-rc2", "scout": "1.3.3-scout.2", "scout-gpio": "1.3.3-scout-gpio-exp.1"}
 CHIPS = {"esp32c5", "esp32c3", "esp32c6", "esp32s3"}
 ASSETS = Path(__file__).resolve().parents[1] / "quartermaster/assets/node"
 
