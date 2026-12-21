@@ -513,7 +513,11 @@ class NodeLink:
                     except Exception:
                         faults.note("Scout accepted records")
             if self.transport == "scout-gpio-sync2w-v1":
-                faults.note("Scout Companion transport")
+                from quartermaster.nodes.scout_companion_transport import ClosedByHost
+                cancelled = isinstance(exc, ClosedByHost) and (self._ending is not None or self.closed) and \
+                    getattr(self.port, "closed_by_host", False) is True
+                if not cancelled:
+                    faults.note("Scout Companion transport")
                 for source in (self, *self.riders):
                     try:
                         source._flush()

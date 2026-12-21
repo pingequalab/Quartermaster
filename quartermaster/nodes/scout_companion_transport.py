@@ -31,6 +31,14 @@ MAX_MESSAGE = 4096
 WORKER_TIMEOUT = 8.0
 
 
+class ClosedByHost(OSError):
+    """An explicit close completed with a successful owned-worker shutdown."""
+
+
+class _WorkerStopped(InterruptedError):
+    """Only the worker's intentional termination signal takes this path."""
+
+
 def _require(value, message):
     if not value:
         raise OSError(message)
@@ -191,6 +199,9 @@ class CompanionPort:
         self._lock = threading.Lock()
         self._available = threading.Event()
         self._commands = threading.Lock()
+        self._close_lock = threading.Lock()
+        self._close_done = threading.Event()
+        self._close_requested = self._closed_by_host = False
         self._replies = queue.Queue(maxsize=4)
         self._next = 0
         self._status = {}
@@ -241,6 +252,12 @@ class CompanionPort:
     def _check(self):
         if self.cancelled():
             self.close()
+        if self.closed and self._close_requested:
+            # A concurrent read can wake before terminate/wait and pin cleanup
+            # finish. Only the completed close can classify its cancellation.
+            self._close_done.wait(WORKER_TIMEOUT)
+            if self.closed_by_host:
+                raise ClosedByHost("Scout companion closed by host")
         _require(not self.closed and self.process.poll() is None, "Scout companion connection interrupted")
 
     def _wait(self, kind, sequence=None):
@@ -277,6 +294,8 @@ class CompanionPort:
                 self.process.stdin.flush()
                 self._wait("written", self._next)
                 return len(line)
+            except ClosedByHost:
+                raise
             except (OSError, ValueError):
                 self.failure_reason = "write-interrupted"
                 self.close()
@@ -326,20 +345,41 @@ class CompanionPort:
                     queued=len(self._records), unplaced=self.unplaced, placement="unverified")
 
     def close(self):
-        self.closed = True
-        self._available.set()
-        with self._lock:
-            self._records.clear()
-        if self.process.poll() is None:
-            self.process.terminate()
+        with self._close_lock:
+            if self._close_done.is_set():
+                return
+            running = self.process.poll() is None
+            self._close_requested = not self.closed and not self.failure_reason and running
+            self.closed = True
+            self._available.set()
+            with self._lock:
+                self._records.clear()
+            forced = False
             try:
-                self.process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=2)
-        for pipe in (self.process.stdin, self.process.stdout):
-            if pipe is not None:
-                pipe.close()
+                if running:
+                    self.process.terminate()
+                    try:
+                        self.process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        forced = True
+                        self.process.kill()
+                        self.process.wait(timeout=2)
+                for pipe in (self.process.stdin, self.process.stdout):
+                    if pipe is not None:
+                        pipe.close()
+                self._closed_by_host = self._close_requested and not self.failure_reason and \
+                    self.process.poll() == 0 and not forced and \
+                    not getattr(self.process, "forced_kill", False) and \
+                    not getattr(self.process, "restoration_failed", False) and \
+                    getattr(self.process, "cleanup_confirmed", True) is True
+                if self._close_requested and not self._closed_by_host:
+                    self.failure_reason = self.failure_reason or "close-interrupted"
+            finally:
+                self._close_done.set()
+
+    @property
+    def closed_by_host(self):
+        return self._close_done.is_set() and self._closed_by_host and not self.failure_reason
 
 
 def open_port(*, cardputer=False, approved_profile=None, cancelled=None, monotonic=time.monotonic):
@@ -382,10 +422,12 @@ def _worker():
 
     def stop(*_):
         nonlocal active
+        if not active:
+            return
         active = False
         # A process signal must also interrupt a long downlink/handshake, so
         # cleanup does not depend on returning to the outer polling loop.
-        raise InterruptedError("Scout worker closed")
+        raise _WorkerStopped("Scout worker closed")
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
@@ -463,7 +505,10 @@ def _worker():
                 status_at = time.monotonic()
             if not more:
                 time.sleep(.002)
+    except _WorkerStopped:
+        pass
     finally:
+        active = False
         if engine is not None:
             try:
                 engine.send_exit_to_uart()
