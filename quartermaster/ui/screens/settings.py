@@ -82,6 +82,8 @@ class Settings(Screen, ListMixin):
 
     @staticmethod
     def value(app, key):
+        if getattr(app, "companion_top_reserved", False) and key in ("top_usb", "top_board", "top_module"):
+            return ui_message("Paused")
         if app.cfg.get("deep_scan") == "debug" and key in Settings.DEBUG_OVERRIDES:
             return Settings.DEBUG_OVERRIDES[key]
         if key == "adsb_hackrf_serial":

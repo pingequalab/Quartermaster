@@ -358,6 +358,7 @@ class App:
         profile = getattr(display, "profile", "cardputer")
         self.cardputer = getattr(display, "profile", None) == "cardputer"
         self._scout_profile = scout_profile if self.cardputer else None
+        self.companion_top_reserved = topusb.companion_reserved(self._scout_profile, cardputer=self.cardputer)
         self.waveshare = profile in ("st7735-128", "st7789-240")
         self.diy_hat = diy_hat if self.waveshare else None
         if profile in ("st7735-128", "st7789-240", "r36max"):
@@ -369,8 +370,9 @@ class App:
         self.accounts_path = accounts_path
         self.config_path = config_path
         from quartermaster.system.topboard import TopBoard
-        self.top_board = top_board if top_board is not None else TopBoard(
-            cfg.get("top_board", "standard"), module=cfg.get("top_module", "none"), cardputer=profile == "cardputer")
+        self.top_board = top_board if top_board is not None and not self.companion_top_reserved else TopBoard(
+            cfg.get("top_board", "standard"), module=cfg.get("top_module", "none"),
+            cardputer=self.cardputer and not self.companion_top_reserved)
         self.nodes = nodes if nodes is not None else NodeManager(
             cfg, rails=getattr(gps, "rails", None), top_reserved=self.top_board.active, allow_scout=self.cardputer)
         if hasattr(self.nodes, "scout_platform"):
@@ -743,6 +745,8 @@ class App:
                     value = hackrf.serial_number(value)
                 except ValueError:
                     return self.toast(ui_message("Choose a connected HackRF receiver"), AMBER, 5)
+        if self.companion_top_reserved and key in ("top_usb", "top_board", "top_module"):
+            return self.toast(ui_message("Paused") + " · Pingequa Companion", AMBER, 5)
         if key in ("top_board", "top_module"):
             from quartermaster.system.topboard import BOARDS, MODULES
             options = BOARDS if key == "top_board" else MODULES
@@ -1346,10 +1350,11 @@ class App:
     def cap(self, cap):
         self._cap = cap if isinstance(cap, radios.Lora) else radios.Lora(cap)
         self._cap.source = self.cfg.get("lora_source", "auto")
-        if self.top_board.active:
+        reserved = self.top_board.active or self.companion_top_reserved
+        if reserved:
             self._cap.cap.reserved = True
             self._cap.cap.state = sx1262.ABSENT
-        self.top_usb = topusb.TopUsb(self._cap.cap, reserved=self.top_board.active)
+        self.top_usb = topusb.TopUsb(self._cap.cap, reserved=reserved)
         self.top_usb.want = bool(self.cfg.get("top_usb"))
 
     def node_mode(self):
