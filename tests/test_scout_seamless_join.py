@@ -790,6 +790,182 @@ def test_scout_link_preempts_finished_auto_connect_before_finish_runs_and_surfac
     assert scout_gpio.companion_ready_to_enable(app) is False
 
 
+def test_marker_approved_second_scout_auto_joins_ready_and_suppresses_stale_connect(tmp_path, monkeypatch):
+    monkeypatch.setattr(hardware, "_marks", {})
+    monkeypatch.setattr(hardware, "_held", {})
+    app, rig = app_with_nodes(tmp_path)
+    # Marker-approved host: scout_companion_enabled remains False in user config, while old Scout ONE is saved.
+    app._scout_profile = scout_companion.CompanionProfile(accepted=True)
+    assert app.cfg["scout_companion_enabled"] is False
+    rig.manager.configured.append({"id": ONE, "name": "Scout Old", "ble": False, "led": "", "board": "scout-c5"})
+
+    def connect_second(connector):
+        transport = _FakeCompanionTransport(TWO)
+        real = _real_connector(
+            transport, cardputer=True, enabled=True, profile=connector.profile, scan_band=connector.scan_band
+        )
+        return app.nodes._connect_scout(real)
+
+    monkeypatch.setattr(app.nodes, "connect_scout", connect_second)
+    assert app.auto_connect_scout("boot") is True
+    _wait_thread(app._scout_auto_worker, app)
+
+    # New board TWO is automatically added and Ready; old board ONE is preserved without merging.
+    assert [node["id"] for node in app.nodes.known()] == [ONE, TWO]
+    assert app.nodes.node(TWO)["connected"] is True and app.nodes.node(TWO)["configured"] is True
+    assert node_screens.node_word(app.nodes.node(TWO))[0] == "Ready"
+    assert app.nodes.node(ONE)["connected"] is False
+
+    # While TWO occupies the top connector, offline ONE must not advertise Connect C5.
+    assert scout_gpio.saved_gpio_available(app, app.nodes.node(ONE)) is False
+    assert scout_gpio.reconnect_available(app, app.nodes.node(ONE)) is False
+    actions = [key for key, _, _ in node_screens.NodeDetail.actions(app.nodes.node(ONE), app)]
+    assert "connect" not in actions and "remove" in actions
+
+    # Once the top connector is disconnected, offline ONE can offer Connect C5 again.
+    app.nodes.disconnect_scout()
+    assert scout_gpio.saved_gpio_available(app, app.nodes.node(ONE)) is True
+
+
+def test_manual_connect_second_scout_auto_adds_without_merging_saved_scout(tmp_path, monkeypatch):
+    monkeypatch.setattr(hardware, "_marks", {})
+    monkeypatch.setattr(hardware, "_held", {})
+    app, rig = app_with_nodes(tmp_path)
+    app._scout_profile = scout_companion.CompanionProfile(accepted=True)
+    rig.manager.configured.append({"id": ONE, "name": "Scout Old", "ble": False, "led": "", "board": "scout-c5"})
+
+    def connect_second(connector):
+        transport = _FakeCompanionTransport(TWO)
+        real = _real_connector(
+            transport, cardputer=True, enabled=True, profile=connector.profile, scan_band=connector.scan_band
+        )
+        return app.nodes._connect_scout(real)
+
+    monkeypatch.setattr(app.nodes, "connect_scout", connect_second)
+    app.push(scout_link.ScoutLink())
+    page = app.screen
+    press(app, "ENTER")
+    settle(app, page)
+
+    assert [node["id"] for node in app.nodes.known()] == [ONE, TWO]
+    assert app.nodes.node(TWO)["connected"] is True and app.nodes.node(TWO)["configured"] is True
+    assert isinstance(app.screen, screens.Nodes)
+
+    # When MAX_NODES plugged-in entries are already saved, manual Connect C5 keeps the full-limit warning toast.
+    app.nodes.disconnect_scout()
+    for index in range(2, config.MAX_NODES):
+        rig.manager.configured.append({"id": f"aa00000000{index:02x}", "name": f"N{index}", "ble": False, "led": ""})
+    three = "334455667788"
+
+    def connect_third(connector):
+        transport = _FakeCompanionTransport(three)
+        real = _real_connector(
+            transport, cardputer=True, enabled=True, profile=connector.profile, scan_band=connector.scan_band
+        )
+        return app.nodes._connect_scout(real)
+
+    monkeypatch.setattr(app.nodes, "connect_scout", connect_third)
+    app.push(scout_link.ScoutLink())
+    page_full = app.screen
+    press(app, "ENTER")
+    settle(app, page_full)
+    assert app.nodes.node(three)["connected"] is True and app.nodes.node(three)["configured"] is False
+    assert str(config.MAX_NODES) in str(app.toast_text)
+    assert "connected through the top connector" not in str(app.toast_text)
+
+
+@pytest.mark.parametrize("message,needle", [
+    ("Scout experimental connection is already open", "already open"),
+    ("This node is already connected or the node limit is reached", "node limit"),
+    ("Scout automatic recovery is still finishing", "still finishing"),
+    ("Stop and save the current activity before recovering Scout", "current activity"),
+    ("Finishing the previous Scout check", "previous Scout check"),
+])
+def test_scout_link_surfaces_explicit_manager_rejections_instead_of_generic_fallback(
+        tmp_path, monkeypatch, drawn, message, needle):
+    monkeypatch.setattr(hardware, "_marks", {})
+    monkeypatch.setattr(hardware, "_held", {})
+    app, _ = app_with_nodes(tmp_path)
+    app._scout_profile = scout_companion.CompanionProfile(accepted=True)
+    monkeypatch.setattr(app.nodes, "connect_scout", lambda _c: (_ for _ in ()).throw(ValueError(message)))
+
+    app.push(scout_link.ScoutLink())
+    page = app.screen
+    press(app, "ENTER")
+    settle(app, page)
+
+    assert page.error == message
+    text = screen_text(app, drawn)
+    assert "Could not connect the Scout C5" not in text
+    assert needle in text
+
+
+def test_handheld_disable_companion_persists_false_disconnects_and_respects_root_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(hardware, "_marks", {})
+    monkeypatch.setattr(hardware, "_held", {})
+    monkeypatch.setattr(scout_gpio.scout_gpio, "configured", lambda **_: False)
+    app, _ = app_with_nodes(tmp_path)
+    app._scout_profile = scout_companion.CompanionProfile(accepted=True, require_obsclock=True)
+    app.cfg["scout_companion_enabled"] = True
+    assert app.save() is True
+
+    # Root marker present -> UI must not offer or perform disable.
+    monkeypatch.setattr(scout_companion_profile, "read", lambda *a, **k: dict(scout_companion_profile.PROFILE))
+    app._scout_companion_marker = None
+    assert scout_gpio.companion_can_disable(app) is False
+    assert ("D", "Disable") not in scout_link.ScoutLink().hints(app)
+    assert ("D", "Disable") not in scout_link.ScoutLinkStatus(ONE).hints(app)
+    assert app.disable_scout_companion() is False
+    assert app.cfg["scout_companion_enabled"] is True
+
+    # No root marker -> handheld opt-in can be disabled safely once idle.
+    monkeypatch.setattr(scout_companion_profile, "read", lambda *a, **k: None)
+    app._scout_companion_marker = None
+    assert scout_gpio.companion_can_disable(app) is True
+    assert ("D", "Disable") in scout_link.ScoutLink().hints(app)
+    assert ("D", "Disable") in scout_link.ScoutLinkStatus(ONE).hints(app)
+
+    # Active recording blocks disable.
+    monkeypatch.setattr(type(app), "wardriving", property(lambda self: True))
+    assert app.disable_scout_companion() is False
+    assert app.cfg["scout_companion_enabled"] is True
+    monkeypatch.setattr(type(app), "wardriving", property(lambda self: False))
+
+    # Connect live top-connector Scout and test save failure rollback first (existing link stays intact).
+    transport = _FakeCompanionTransport(ONE)
+    real = _real_connector(transport, cardputer=True, enabled=True, profile=app._scout_profile, scan_band="5")
+    assert app.nodes._connect_scout(real) == ONE
+    assert app.nodes.scout_top_connected() is True
+    orig_save = app.save
+    monkeypatch.setattr(app, "save", lambda: False)
+    assert app.disable_scout_companion() is False
+    assert app.cfg["scout_companion_enabled"] is True
+    assert app._scout_profile is not None
+    assert app.nodes.scout_top_connected() is True
+    monkeypatch.setattr(app, "save", orig_save)
+
+    # Cancel in Confirm dialog keeps Companion enabled and connected.
+    app.push(scout_link.ScoutLinkStatus(ONE))
+    press(app, "D")
+    assert isinstance(app.screen, screens.Confirm)
+    press(app, "ENTER")  # default choice 0 = Cancel
+    assert app.nodes.scout_top_connected() is True
+    assert app.cfg["scout_companion_enabled"] is True
+
+    # Confirm Disable via ScoutLinkStatus ('D' -> 'RIGHT' -> 'ENTER').
+    press(app, "D")
+    assert isinstance(app.screen, screens.Confirm)
+    press(app, "RIGHT")
+    press(app, "ENTER")
+
+    assert app.nodes.scout_top_connected() is False
+    assert app.cfg["scout_companion_enabled"] is False
+    assert config.load(tmp_path / "config.json")["scout_companion_enabled"] is False
+    assert app._scout_profile is None
+    assert not isinstance(app.screen, scout_link.ScoutLinkStatus)
+    assert "disabled" in str(app.toast_text).lower()
+
+
 def test_scout_cap_doc_reflects_v041_and_dual_rail_evidence():
     text = (os.path.dirname(os.path.dirname(__file__)) + "/docs/Scout-Cap.md")
     content = open(text, encoding="utf-8").read()

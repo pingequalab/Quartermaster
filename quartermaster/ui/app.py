@@ -1086,6 +1086,45 @@ class App:
             self.nodes.disconnect_scout()
         return worker
 
+    def disable_scout_companion(self):
+        """Disable handheld-enabled Scout Companion opt-in without touching root markers."""
+        if not self.cardputer or self.cfg.get("scout_companion_enabled") is not True:
+            return False
+        from quartermaster.ui import scout_gpio
+        if self.wardriving or self.recon_running or self.flashing() or self.scout_connecting() or \
+                scout_gpio.recovery_busy(self):
+            self.toast(ui_message("Stop scanning and flashing before disabling Scout Companion"), AMBER, 5)
+            return False
+        auto_worker = getattr(self, "_scout_auto_worker", None)
+        if any(worker is not auto_worker for worker, _ in scout_gpio.active_checks(self)):
+            self.toast(ui_message("Finishing the previous Scout check"), AMBER, 5)
+            return False
+        from quartermaster.nodes import scout_companion_profile
+        if scout_companion_profile.read() is not None:
+            self._scout_companion_marker = (time.monotonic(), True)
+            self.dirty = True
+            return False
+        worker = self.cancel_scout_auto(disconnect_stale=False)
+        if worker is not None and worker.is_alive():
+            worker.join(2.0)
+            if worker.is_alive():
+                self.toast(ui_message("Finishing the previous Scout check"), AMBER, 5)
+                return False
+        prev_enabled = self.cfg.get("scout_companion_enabled")
+        self.cfg["scout_companion_enabled"] = False
+        if not self.save():
+            self.cfg["scout_companion_enabled"] = prev_enabled
+            return False
+        self._scout_auto_connected = False
+        self.nodes.disconnect_scout()
+        self._scout_profile = None
+        self._scout_companion_host = None
+        self._scout_companion_marker = None
+        self._scout_auto_failed_at = None
+        self.dirty = True
+        self.toast(ui_message("Scout Companion disabled. Restart to restore top-port accessories."), GOLD, 6)
+        return True
+
     SCOUT_BOOT_POWER_WAIT = 6.0
     SCOUT_BOOT_POWER_POLL = 0.05
     SCOUT_BOOT_POWER_SETTLE = 1.5
@@ -1195,7 +1234,8 @@ class App:
             self._scout_auto_connected = False
             self._scout_auto_failed_at = None
             info = self.nodes.node(node_id)
-            if self.cfg.get("scout_companion_enabled") is True and not info.get("configured") and not info.get("error"):
+            if type(getattr(self, "_scout_profile", None)) is CompanionProfile and \
+                    info.get("connected") and not info.get("configured") and not info.get("error"):
                 self.add_node(node_id, screens.nodes.saved_name(info))
             self.dirty = True
 

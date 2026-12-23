@@ -29,6 +29,17 @@ _FAILURES = {
     "reply-interrupted": ui_message("Reply interrupted"),
     "session-limit": ui_message("Session limit reached"),
 }
+_EXPLICIT_ERRORS = frozenset((
+    "Finishing the previous Scout check",
+    "This node is already connected on USB",
+    "Scout experimental transport is not enabled and accepted",
+    "Scout experimental connection is already open",
+    "Scout automatic recovery is still finishing",
+    "Stop and save the current activity before recovering Scout",
+    "Scout experimental identity is incomplete",
+    "Scout connection was cancelled",
+    "This node is already connected or the node limit is reached",
+))
 
 
 def available(app):
@@ -57,6 +68,31 @@ def _cancelled_text(app, *, compact=False):
     return text
 
 
+def _format_error(error):
+    if not error:
+        return ""
+    from quartermaster.ui.screens.nodes import node_status
+    return node_status(scout_gpio.scout_error(error))
+
+
+def _prompt_disable(app):
+    if not scout_gpio.companion_can_disable(app) or not hasattr(app, "disable_scout_companion"):
+        return False
+
+    def confirm_disable():
+        if app.disable_scout_companion() and isinstance(app.screen, (ScoutLink, ScoutLinkStatus)):
+            app.pop()
+
+    app.confirm(
+        ui_message("Disable Scout Companion?"),
+        ui_message("Stop automatic top-connector connection. Restart Quartermaster to restore top-port accessories."),
+        ui_message("Disable"),
+        confirm_disable,
+        danger=True,
+    )
+    return True
+
+
 class ScoutLink(Screen):
     title = ui_message("SCOUT CAP")
     refresh = .5
@@ -72,14 +108,20 @@ class ScoutLink(Screen):
         if self.worker:
             return [("Esc", ui_message("Cancel"))]
         recovery = scout_gpio.recovery_required(app)
+        disable = [("D", ui_message("Disable"))] if scout_gpio.companion_can_disable(app) and \
+            not scout_gpio.recovery_busy(app) else []
         if available(app) and not scout_gpio.blocked(app, recovery=recovery, allow_preempt_auto=True):
-            return [("OK", ui_message("Recover C5") if recovery else ui_message("Connect C5")), ("Esc", ui_message("Back"))]
-        return super().hints(app)
+            return [("OK", ui_message("Recover C5") if recovery else ui_message("Connect C5")), *disable,
+                    ("Esc", ui_message("Back"))]
+        return [*disable, *super().hints(app)]
 
     def handle(self, key, app):
         if key == "ENTER" and not key.repeat:
             self.start(app)
             return True
+        if key == "D" and not key.repeat and not self.worker and not scout_gpio.recovery_busy(app):
+            if _prompt_disable(app):
+                return True
         return super().handle(key, app)
 
     def start(self, app):
@@ -104,13 +146,14 @@ class ScoutLink(Screen):
                 self.worker = None
                 if app.running and latest and (not isinstance(app.screen, ScoutLink) or app.screen is self):
                     detail = _cancelled_text(app, compact=True) if not error or error == "Scout connection was cancelled" else \
-                        scout_gpio.scout_error(error)
+                        _format_error(error)
                     app.toast(detail, AMBER, 5)
                 return
             self.worker = None
             self.error = error
             app._scout_gpio_presence = None
             app._scout_companion_host = None
+            app._scout_companion_marker = None
             app.dirty = True
             if node_id:
                 if enabling:
@@ -122,19 +165,22 @@ class ScoutLink(Screen):
                             app.reserve_companion_top()
                         else:
                             app.companion_top_reserved = True
-                        info = app.nodes.node(node_id)
-                        if not info.get("configured") and not info.get("error"):
-                            from quartermaster.ui.screens.nodes import saved_name
-                            app.add_node(node_id, saved_name(info))
                     else:
                         app.cfg["scout_companion_enabled"] = prev_enabled
                         app.nodes.disconnect_scout()
                         return
+                added = True
+                if type(getattr(app, "_scout_profile", None)) is CompanionProfile:
+                    info = app.nodes.node(node_id)
+                    if info.get("connected") and not info.get("configured") and not info.get("error"):
+                        from quartermaster.ui.screens.nodes import saved_name
+                        added = app.add_node(node_id, saved_name(info))
                 # Use the same identity review and add/settings flow as USB nodes.
                 app.pop()
                 app.open_nodes(node_id)
-                app.toast(ui_message("Scout C5 recovered through the top connector") if recovery else
-                          ui_message("Scout C5 connected through the top connector"), GOLD, 5)
+                if added:
+                    app.toast(ui_message("Scout C5 recovered through the top connector") if recovery else
+                              ui_message("Scout C5 connected through the top connector"), GOLD, 5)
 
         def run():
             node_id, error = None, ""
@@ -152,8 +198,7 @@ class ScoutLink(Screen):
                     return
                 node_id = app.nodes.connect_scout(connector)
             except Exception as exc:
-                explicit = str(exc) if str(exc) in ("Finishing the previous Scout check",
-                                                    "This node is already connected on USB") else ""
+                explicit = str(exc) if str(exc) in _EXPLICIT_ERRORS else ""
                 error = connector.error or explicit or ui_message("Could not connect the Scout C5; GPS is unchanged")
             finally:
                 if self.cancel.is_set():
@@ -211,7 +256,8 @@ class ScoutLink(Screen):
             detail = scout_gpio.blocked(app, recovery=interrupted, allow_preempt_auto=True) or (
                 ui_message("Press OK to recover the C5 connection. GPS keeps running.") if interrupted else
                 ui_message("Press OK to connect the reviewed node firmware."))
-        detail = (scout_gpio.scout_error(self.error) or detail) if not automatic else detail
+        if self.error and not automatic:
+            detail = _format_error(self.error) or detail
         if not automatic and self.error == "Scout connection was cancelled" and interrupted:
             detail = _cancelled_text(app)
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:3]):
@@ -229,6 +275,17 @@ class ScoutLinkStatus(Screen):
 
     def __init__(self, node_id):
         self.node_id = node_id
+
+    def hints(self, app):
+        if scout_gpio.companion_can_disable(app) and not scout_gpio.recovery_busy(app):
+            return [("D", ui_message("Disable")), ("Esc", ui_message("Back"))]
+        return super().hints(app)
+
+    def handle(self, key, app):
+        if key == "D" and not key.repeat and not scout_gpio.recovery_busy(app):
+            if _prompt_disable(app):
+                return True
+        return super().handle(key, app)
 
     def render(self, c, app):
         if not scout_gpio.supported(app):

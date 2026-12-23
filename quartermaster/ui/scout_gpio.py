@@ -188,6 +188,30 @@ def companion_ready_to_enable(app):
     return supported(app) and getattr(app, "_scout_profile", None) is None and companion_host_status(app)[0] is True
 
 
+def _companion_marker_present(app):
+    """Cached, read-only check whether an administrator marker owns Companion approval."""
+    now = time.monotonic()
+    cached = getattr(app, "_scout_companion_marker", None)
+    if cached is None or now - cached[0] >= 10.0 or now < cached[0]:
+        from quartermaster.nodes import scout_companion_profile
+        try:
+            present = scout_companion_profile.read() is not None
+        except Exception:
+            present = False
+        cached = app._scout_companion_marker = (now, present)
+    return cached[1]
+
+
+def companion_can_disable(app):
+    """True only when Companion was enabled via handheld settings without a root marker."""
+    if not supported(app) or app.cfg.get("scout_companion_enabled") is not True:
+        return False
+    from quartermaster.nodes.scout_companion import CompanionProfile
+    if type(getattr(app, "_scout_profile", None)) is not CompanionProfile:
+        return False
+    return not _companion_marker_present(app)
+
+
 def companion_setup_reason(app):
     """Read-only host pin setup diagnostic for unmigrated CardputerZero hosts."""
     if not supported(app) or getattr(app, "_scout_profile", None) is not None or _flow_configured(app):
@@ -220,6 +244,8 @@ def saved_gpio_available(app, node):
     from quartermaster.ui.scout_link import available
     if not scout_nodes(app, [node]) or not node.get("configured") or node.get("connected") or \
             node.get("updating") or node.get("error") in (IDENTITY_REVIEW, IDENTITY_SAVE_FAILED, IDENTITY_SAVING):
+        return False
+    if hasattr(app.nodes, "scout_top_connected") and app.nodes.scout_top_connected():
         return False
     expected = getattr(getattr(app, "_scout_profile", None), "expected_factory_id", None)
     return (not available(app) or expected is None or node.get("id") == expected) and prepared(app)
