@@ -99,7 +99,20 @@ def test_live_optional_capabilities_do_not_invalidate_identity(rig, caps):
     port.close()
 
 
-@pytest.mark.parametrize("field,value", [("firmware", "0.4.0-rc3"), ("identity", "000000000000"),
+@pytest.mark.parametrize("firmware", ["0.4.1", "0.4.2", "0.5.0"])
+def test_release_semver_at_or_above_minimum_is_accepted_and_locked_for_connection(rig, firmware):
+    connector, raw, _ = rig
+    raw.firmware = firmware
+    port = connector.open()
+    assert port.verify_hello(esp32.hello_record(port.verified_hello))
+    changed = dict(esp32.hello_record(port.verified_hello), firmware="0.9.0")
+    assert not port.verify_hello(changed)
+    port.close()
+
+
+@pytest.mark.parametrize("field,value", [("firmware", "0.4.0"), ("firmware", "0.4.0-rc"),
+                                        ("firmware", "0.4.0-rc3"), ("firmware", "0.4.1-rc1"),
+                                        ("firmware", "01.4.1"), ("identity", "000000000000"),
                                         ("identity", "ffffffffffff")])
 def test_wrong_firmware_or_invalid_identity_never_enters_node_manager(rig, field, value):
     connector, port, _ = rig
