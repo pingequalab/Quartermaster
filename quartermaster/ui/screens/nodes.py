@@ -193,8 +193,9 @@ def companion_firmware(node):
     # upstream builds without our hub extension or Scout's fixed LED policy.
     # It does not establish that a bundled native image is a valid update.
     board = node.get("board") or ""
+    caps = set(node.get("capabilities", ()))
     return node.get("transport") == "scout-gpio-sync2w-v1" or (
-        "c5" in board.split("-") and "compat" in node.get("capabilities", ()))
+        "compat" in caps and ("noled" in caps or "c5" in board.split("-")))
 
 
 def old_firmware(node):
@@ -574,7 +575,7 @@ class NodeDetail(Screen, ListMixin):
         if not node["hub"] and not foreign(node):
             actions.append(("ble", ui_message("Bluetooth"), ui_message("On") if node["ble"] else ui_message("Off")))
             actions.append(("band", ui_message("Wi-Fi bands"), BAND_NAMES.get(node.get("wifi_band"), ui_message("All supported"))))
-        if not foreign(node) and node.get("board") != "scout-c5":
+        if not foreign(node) and node.get("board") != "scout-c5" and "noled" not in node.get("capabilities", ()):
             actions.append(("light", ui_message("Light"), light_name(node)))
             actions.append(("identify", ui_message("Identify"), ui_message("Blink its light")))
         if old_firmware(node) and not air:

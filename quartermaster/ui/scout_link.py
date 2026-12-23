@@ -37,6 +37,8 @@ def available(app):
         return False
     if type(profile) is CompanionProfile:
         return CompanionConnector(cardputer=True, enabled=True, profile=profile).available()
+    if profile is None and scout_gpio.companion_ready_to_enable(app):
+        return True
     return isinstance(profile, FirmwareProfile) and \
         ScoutConnector(cardputer=True, enabled=True, profile=profile).available()
 
@@ -70,7 +72,7 @@ class ScoutLink(Screen):
         if self.worker:
             return [("Esc", ui_message("Cancel"))]
         recovery = scout_gpio.recovery_required(app)
-        if available(app) and not scout_gpio.blocked(app, recovery=recovery):
+        if available(app) and not scout_gpio.blocked(app, recovery=recovery, allow_preempt_auto=True):
             return [("OK", ui_message("Recover C5") if recovery else ui_message("Connect C5")), ("Esc", ui_message("Back"))]
         return super().hints(app)
 
@@ -83,12 +85,15 @@ class ScoutLink(Screen):
     def start(self, app):
         recovery = scout_gpio.recovery_required(app)
         if app.screen is not self or self.worker or self.cancel.is_set() or \
-                not available(app) or scout_gpio.blocked(app, recovery=recovery):
+                not available(app) or scout_gpio.blocked(app, recovery=recovery, allow_preempt_auto=True):
             return
         self.error = ""
         self.recovering = recovery
-        connector_type = CompanionConnector if type(app._scout_profile) is CompanionProfile else ScoutConnector
-        connector = connector_type(cardputer=True, enabled=True, profile=app._scout_profile,
+        enabling = getattr(app, "_scout_profile", None) is None and scout_gpio.companion_ready_to_enable(app)
+        prev_auto = app.cancel_scout_auto(disconnect_stale=True) if hasattr(app, "cancel_scout_auto") else None
+        active_profile = CompanionProfile(accepted=True, require_obsclock=True) if enabling else app._scout_profile
+        connector_type = CompanionConnector if type(active_profile) is CompanionProfile else ScoutConnector
+        connector = connector_type(cardputer=True, enabled=True, profile=active_profile,
                                    cancelled=self.cancel.is_set, scan_band=app.cfg.get("scout_scan_band", "5"),
                                    rails=getattr(app.gps, "rails", None), recovery=recovery)
         self.connector = connector
@@ -105,8 +110,26 @@ class ScoutLink(Screen):
             self.worker = None
             self.error = error
             app._scout_gpio_presence = None
+            app._scout_companion_host = None
             app.dirty = True
             if node_id:
+                if enabling:
+                    prev_enabled = app.cfg.get("scout_companion_enabled")
+                    app.cfg["scout_companion_enabled"] = True
+                    if app.save():
+                        app._scout_profile = CompanionProfile(accepted=True, require_obsclock=True)
+                        if hasattr(app, "reserve_companion_top"):
+                            app.reserve_companion_top()
+                        else:
+                            app.companion_top_reserved = True
+                        info = app.nodes.node(node_id)
+                        if not info.get("configured") and not info.get("error"):
+                            from quartermaster.ui.screens.nodes import saved_name
+                            app.add_node(node_id, saved_name(info))
+                    else:
+                        app.cfg["scout_companion_enabled"] = prev_enabled
+                        app.nodes.disconnect_scout()
+                        return
                 # Use the same identity review and add/settings flow as USB nodes.
                 app.pop()
                 app.open_nodes(node_id)
@@ -116,9 +139,22 @@ class ScoutLink(Screen):
         def run():
             node_id, error = None, ""
             try:
+                if prev_auto is not None and prev_auto.is_alive():
+                    prev_auto.join(5.0)
+                    if prev_auto.is_alive():
+                        raise OSError("Finishing the previous Scout check")
+                if getattr(app, "_scout_auto_connected", False) or (
+                        hasattr(app.nodes, "scout_top_connected") and app.nodes.scout_top_connected()):
+                    app._scout_auto_connected = False
+                    app.nodes.disconnect_scout()
+                if self.cancel.is_set():
+                    error = "Scout connection was cancelled"
+                    return
                 node_id = app.nodes.connect_scout(connector)
-            except Exception:
-                error = connector.error or ui_message("Could not connect the Scout C5; GPS is unchanged")
+            except Exception as exc:
+                explicit = str(exc) if str(exc) in ("Finishing the previous Scout check",
+                                                    "This node is already connected on USB") else ""
+                error = connector.error or explicit or ui_message("Could not connect the Scout C5; GPS is unchanged")
             finally:
                 if self.cancel.is_set():
                     app.nodes.disconnect_scout()
@@ -172,7 +208,7 @@ class ScoutLink(Screen):
             detail = (ui_message("Waiting for the old C5 session to expire. Recovery takes about 32 seconds.")
                       if waiting else ui_message("Verifying the installed node firmware. GPS keeps running."))
         else:
-            detail = scout_gpio.blocked(app, recovery=interrupted) or (
+            detail = scout_gpio.blocked(app, recovery=interrupted, allow_preempt_auto=True) or (
                 ui_message("Press OK to recover the C5 connection. GPS keeps running.") if interrupted else
                 ui_message("Press OK to connect the reviewed node firmware."))
         detail = (scout_gpio.scout_error(self.error) or detail) if not automatic else detail
@@ -180,7 +216,8 @@ class ScoutLink(Screen):
             detail = _cancelled_text(app)
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:3]):
             c.text((10, TOP + 73 + index * 13), line, font("ui", 10), AMBER if interrupted or self.error else MUTED)
-        companion = type(app._scout_profile) is CompanionProfile
+        companion = type(app._scout_profile) is CompanionProfile or (
+            app._scout_profile is None and scout_gpio.companion_ready_to_enable(app))
         footer = ui_message("Pingequa Companion · test profile") if companion else \
             ui_message("Saved node settings are unchanged.") if interrupted else ui_message("Factory firmware needs a separate status check.")
         c.text((10, TOP + 117), footer, font("ui", 9), MUTED)

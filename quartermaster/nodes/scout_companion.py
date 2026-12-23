@@ -38,6 +38,7 @@ class CompanionProfile:
     accepted: bool = False
     source_commit: str = SOURCE_COMMIT
     expected_factory_id: str | None = None
+    require_obsclock: bool = False
 
     def valid(self):
         identity = self.expected_factory_id
@@ -60,6 +61,7 @@ class CompanionProfile:
             (hello.get("flash_mb"), hello.get("psram_mb"), hello.get("board")) == (4, 0, "scout-c5") and \
             isinstance(caps, (tuple, list, frozenset)) and all(type(cap) is str for cap in caps) and \
             len(caps) == len(set(caps)) and _REQUIRED <= set(caps) <= _REQUIRED | _OPTIONAL and \
+            (not self.require_obsclock or "obsclock1" in caps) and \
             hello.get("country") in planner.COUNTRIES and hello.get("state") in ("idle", "run") and \
             type(hello.get("plan")) is int and 0 <= hello["plan"] <= 0xffffffff
 
