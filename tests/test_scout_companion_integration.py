@@ -25,7 +25,7 @@ class CompanionNode(FakeHub):
         self.last_hello = self.clock()
         self._emit("I", "1", self.node_id, self.node_id, "efuse6", seq=False)
         caps = self.caps + ("+coord1" if self.role == "hub" else "")
-        self._emit("H", "1", self.node_id, "0.4.0-rc", "1.2", "4", "0", "scout-c5", caps,
+        self._emit("H", "1", self.node_id, "0.4.1", "1.2", "4", "0", "scout-c5", caps,
                    self.country, str(self.plan["version"] if self.plan else 0),
                    "run" if self.running else "idle", seq=False)
 
@@ -86,7 +86,7 @@ def companion(monkeypatch):
     clock = Clock()
     leaf = FakeAir(AIR, clock=clock)
     device = CompanionNode(TWO, clock=clock, caps=CAPS, airs=(leaf,), board="scout-c5",
-                           flash_mb=4, psram_mb=0, firmware="0.4.0-rc")
+                           flash_mb=4, psram_mb=0, firmware="0.4.1")
     port = VerifiedPort(device)
     connector = scout_companion.CompanionConnector(cardputer=True, enabled=True,
                                                   profile=scout_companion.CompanionProfile(accepted=True),

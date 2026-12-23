@@ -13,8 +13,8 @@ import stat
 
 MARKER = "etc/quartermaster/scout-companion.json"
 FLOW_MARKER = "etc/quartermaster/scout-gpio.json"
-PROFILE = {"schema": 1, "profile": "cm0-scout-sync2w-v1", "firmware": "0.4.0-rc",
-           "source_commit": "6ba6936807d00be159541f8cd64d9cb1192e6c97"}
+PROFILE = {"schema": 1, "profile": "cm0-scout-sync2w-v1", "firmware": "0.4.1",
+           "source_commit": "b529da7fcae00802cc6e989720292a28fb4833b4"}
 
 
 def companion_reserved(profile, *, cardputer=False):

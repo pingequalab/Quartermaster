@@ -4,8 +4,11 @@ import base64
 import hashlib
 import io
 import json
+import os
+import shutil
 import signal
 import stat
+import subprocess
 import sys
 from pathlib import Path
 import threading
@@ -295,13 +298,107 @@ def test_full_consumer_queue_is_terminal_without_drop_oldest(monkeypatch):
 def test_upstream_source_stays_separate_and_documented():
     base = Path(transport.__file__).parents[1] / "vendor/pingequa_sync2w"
     assert "PINGEQUA Lab" in (base / "LICENSE").read_text()
-    assert "d96377492e171a6fe3fee1a28938aaee60d89b8f" in (base / "ORIGIN.md").read_text()
+    origin = (base / "ORIGIN.md").read_text()
+    assert "b529da7fcae00802cc6e989720292a28fb4833b4" in origin
     text = Path(transport.__file__).read_text()
     assert "--unload-rfu" not in text and "--enforce-ext-usb-zero" not in text
-    local = (base / "scout_sync2w.py").read_text()
-    assert hashlib.sha256(local.encode()).hexdigest() == "9cd48f961d1979a2a195acbc4b08ce5985a2538522e90c4b02d5e1af0415355c"
-    upstream = local.replace("import fcntl\n", "import fcntl\nimport glob\n")
-    assert hashlib.sha256(upstream.encode()).hexdigest() == "1eb60a4444beb3758fd0305c30f04463ab323bb5a20e5ae0a5e36aafdeda2f39"
+    worker_src = (base / "qm_sync2w_worker.c").read_text()
+    assert "SYNC2W_SHARED_LIB" in worker_src
+    assert "--unload-rfu" not in worker_src and "--enforce-ext-usb-zero" not in worker_src
+    local_py = (base / "scout_sync2w.py").read_text()
+    assert hashlib.sha256(local_py.encode()).hexdigest() == "30d012647a1660005332237f8a1ec896d21b844b59a3b1540baa09e022e3ef8d"
+    local_c = (base / "sync2w_fast.c").read_text()
+    assert hashlib.sha256(local_c.encode()).hexdigest() == "6fe0295aef6edefb5cf5a63be930753d13a693405d16e52d4daf154203af125a"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions and link checks")
+def test_verified_native_worker_prefers_valid_receipt_and_rejects_tampering(tmp_path, monkeypatch):
+    root = tmp_path / "host"
+    worker_dir = root / transport.NATIVE_WORKER_DIR
+    worker_dir.mkdir(parents=True)
+    for parent in (root, root / "var", root / "var/lib", root / "var/lib/quartermaster", worker_dir):
+        parent.chmod(0o755)
+    uid = os.getuid()
+    assert transport.verified_native_worker(root=root, owner=uid) is None
+    assert transport.worker_command(root=root, owner=uid)[:3] == [sys.executable, "-B", "-m"]
+
+    sources = transport.native_worker_sources()
+    binary = root / transport.NATIVE_WORKER_BIN
+    receipt = root / transport.NATIVE_WORKER_RECEIPT
+    binary_bytes = b"#!/bin/sh\nexit 0\n"
+    binary.write_bytes(binary_bytes)
+    binary.chmod(0o755)
+    receipt_obj = {
+        "schema": 1,
+        "engine_source_sha256": sources["engine_source_sha256"],
+        "worker_source_sha256": sources["worker_source_sha256"],
+        "binary_sha256": hashlib.sha256(binary_bytes).hexdigest(),
+    }
+    receipt.write_text(json.dumps(receipt_obj))
+    receipt.chmod(0o644)
+
+    expected = [str(binary), "--worker"]
+    assert transport.verified_native_worker(root=root, owner=uid) == expected
+    assert transport.worker_command(root=root, owner=uid) == expected
+    assert transport.verified_native_worker(root=root, owner=uid + 1) is None
+
+    # Writable parent, writable binary, SUID/SGID bits, wrong hashes, extra keys, hard/symlinks are all rejected.
+    worker_dir.chmod(0o775)
+    assert transport.verified_native_worker(root=root, owner=uid) is None
+    worker_dir.chmod(0o755)
+
+    binary.chmod(0o775)
+    assert transport.verified_native_worker(root=root, owner=uid) is None
+    binary.chmod(0o644)
+    assert transport.verified_native_worker(root=root, owner=uid) is None
+    binary.chmod(0o755)
+
+    real_lstat = Path.lstat
+    for special in (0o4000, 0o2000):
+        def fake_lstat(self, _special=special):
+            st = real_lstat(self)
+            if self == binary:
+                return SimpleNamespace(
+                    st_mode=st.st_mode | _special, st_uid=st.st_uid, st_nlink=st.st_nlink,
+                    st_dev=st.st_dev, st_ino=st.st_ino, st_size=st.st_size,
+                    st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns,
+                )
+            return st
+        with monkeypatch.context() as ctx:
+            ctx.setattr(Path, "lstat", fake_lstat)
+            assert transport.verified_native_worker(root=root, owner=uid) is None
+
+    receipt.write_text(json.dumps(dict(receipt_obj, extra=1)))
+    assert transport.verified_native_worker(root=root, owner=uid) is None
+    receipt.write_text(json.dumps(dict(receipt_obj, binary_sha256="0" * 64)))
+    assert transport.verified_native_worker(root=root, owner=uid) is None
+    receipt.write_text(json.dumps(receipt_obj))
+    assert transport.verified_native_worker(root=root, owner=uid) == expected
+
+    alias = worker_dir / "alias"
+    os.link(binary, alias)
+    assert transport.verified_native_worker(root=root, owner=uid) is None
+    alias.unlink()
+    binary.rename(alias)
+    binary.symlink_to(alias)
+    assert transport.verified_native_worker(root=root, owner=uid) is None
+
+
+@pytest.mark.skipif(not shutil.which("cc"), reason="C compiler is needed to test constrained worker build")
+def test_constrained_c_worker_compiles_and_passes_self_test(tmp_path):
+    sources = transport.native_worker_sources()
+    built = tmp_path / "sync2w-worker"
+    compiled = subprocess.run(
+        [shutil.which("cc"), "-O2", "-Wall", "-Wextra", "-Werror",
+         "-I", str(sources["vendor_dir"]), str(sources["worker_source"]), "-o", str(built)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    tested = subprocess.run([str(built), "--self-test"], capture_output=True, text=True, timeout=15)
+    assert tested.returncode == 0 and "SELF-TEST PASS" in tested.stdout, tested.stdout + tested.stderr
+    for rejected in ("--unload-rfu", "--pty", "--enforce-ext-usb-zero"):
+        res = subprocess.run([str(built), rejected], capture_output=True, text=True, timeout=10)
+        assert res.returncode == 2
 
 
 @pytest.mark.parametrize("busy_pin", [7, 22, 23])
