@@ -100,7 +100,8 @@ def test_platform_copy_filters_only_the_scout_modules_and_assets(tmp_path, monke
                 "other/scout_usb.py", "other/scout_status.py")
     images = tuple("assets/node/standard-%s.bin" % chip for chip in ("c3", "c5", "c6", "s3"))
     scout_assets = ("assets/node/scout/scout.bin", "assets/node/scout/manifest.json",
-                    "vendor/pingequa_sync2w/scout_sync2w.py", "vendor/pingequa_sync2w/LICENSE",
+                    "vendor/pingequa_sync2w/scout_sync2w.py", "vendor/pingequa_sync2w/sync2w_fast.c",
+                    "vendor/pingequa_sync2w/qm_sync2w_worker.c", "vendor/pingequa_sync2w/LICENSE",
                     "vendor/pingequa_sync2w/ORIGIN.md")
     fixture = {name: ("test " + name).encode() for name in SCOUT_MODULES + ordinary + images + scout_assets}
     for name, data in fixture.items():
@@ -143,6 +144,10 @@ def test_debian_package_keeps_standard_node_images_and_limits_scout_to_cardputer
     assert bool(vendor) is (target == "cardputer")
     if vendor:
         assert "vendor/pingequa_sync2w/LICENSE" in vendor
+        assert "vendor/pingequa_sync2w/sync2w_fast.c" in vendor
+        assert "vendor/pingequa_sync2w/qm_sync2w_worker.c" in vendor
+        assert b"\r" not in vendor["vendor/pingequa_sync2w/sync2w_fast.c"]
+        assert b"\r" not in vendor["vendor/pingequa_sync2w/qm_sync2w_worker.c"]
     assert_node_assets({name[len("assets/node/"):]: data for name, data in files.items()
                         if name.startswith("assets/node/")}, cardputer=target == "cardputer")
     assert_scout_modules(files, cardputer=target == "cardputer")

@@ -990,6 +990,52 @@ class NodeManager:
             self._replan()
             return True
 
+    @staticmethod
+    def _link_macs(link):
+        macs = set()
+        if link is None:
+            return macs
+        for value in (getattr(link, "node_id", None),
+                      (getattr(link, "identity", None) or {}).get("factory"),
+                      (getattr(link, "identity", None) or {}).get("legacy")):
+            if isinstance(value, str) and value:
+                macs.add(value.lower())
+        return macs
+
+    @staticmethod
+    def _allows_led(link):
+        return link is not None and "noled" not in ((getattr(link, "hello", None) or {}).get("capabilities") or ())
+
+    def _same_mac_link(self, candidate):
+        macs = self._link_macs(candidate)
+        if not macs:
+            return None
+        for other in self.links.values():
+            if other is candidate or other.closed:
+                continue
+            if macs & self._link_macs(other):
+                return other
+        return None
+
+    def scout_top_connected(self):
+        """True when a top-connector Scout link is currently open."""
+        with self.lock:
+            return any(not link.closed and link.transport.startswith("scout-gpio-")
+                       for link in self.links.values())
+
+    def scout_usb_connected(self, expected_id=None):
+        """True when the exact Scout MAC is already connected over USB."""
+        expected = expected_id.lower() if isinstance(expected_id, str) and expected_id else None
+        if expected is None:
+            return False
+        with self.lock:
+            for link in self.links.values():
+                if link.closed or link.transport.startswith("scout-gpio-"):
+                    continue
+                if expected in self._link_macs(link):
+                    return True
+        return False
+
     def connect_scout(self, connector):
         """Explicit worker-only connection through an accepted experimental profile.
 
@@ -1050,6 +1096,8 @@ class NodeManager:
                 if recovering and (not self._scout_recovery.valid(recovery_token) or
                                    link.node_id != recovery_token.node_id):
                     raise ValueError("Scout recovery identity or activity changed")
+                if self._same_mac_link(link) is not None:
+                    raise ValueError("This node is already connected on USB")
                 if link.node_id in self.links or len(self.links) >= MAX_NODES:
                     raise ValueError("This node is already connected or the node limit is reached")
                 link.listener = self
@@ -1309,8 +1357,10 @@ class NodeManager:
         self.tries.pop(real, None)
         with self.lock:
             other = self.links.get(link.node_id)
+            if other is None or other.closed:
+                other = self._same_mac_link(link)
             if other is not None and not other.closed:
-                self.twins[real] = link.node_id
+                self.twins[real] = other.node_id
                 link.stop("")
                 hardware.let_go_port(real, "node")
                 return True
@@ -1321,7 +1371,7 @@ class NodeManager:
             self.started.discard(link.node_id)
             request = self._identity_request(link)
             entry = self._entry(link.node_id)
-            if entry is not None and entry.get("led") and self.supported(link.node_id):
+            if entry is not None and entry.get("led") and self.supported(link.node_id) and self._allows_led(link):
                 link.send("LED", *entry["led"].split(","))
             self._replan()
         if request is not None and self.on_identity is not None:
@@ -1795,7 +1845,9 @@ class NodeManager:
                 self.started.discard(node_id)
                 if self.owner is not None and node_id in self.plans:
                     self.left[node_id] = link.error
-                for real in [real for real, other in self.twins.items() if other == node_id]:
+                macs = self._link_macs(link)
+                for real in [real for real, other in self.twins.items()
+                             if other == node_id or (isinstance(other, str) and other.lower() in macs)]:
                     del self.twins[real]
                     self.tries[real] = (0, self.clock())
                 self._prune_identity_errors()
@@ -2232,12 +2284,12 @@ class NodeManager:
             if live is not None and live.additive:
                 raise ValueError("Experimental Scout link supports scan and hub controls only")
             hello = live.hello if live is not None and live.hello else (self.last.get(node_id) or {}).get("hello")
-        if not led_ok(led, hello["board"] if hello else ""):
+        if (hello and "noled" in (hello.get("capabilities") or ())) or not led_ok(led, hello["board"] if hello else ""):
             raise ValueError("That is not an LED this node can use")
         self._set(node_id, "led", led)
         with self.lock:
             link = self._link(node_id)
-            if link is not None:
+            if link is not None and self._allows_led(link):
                 link.send("LED", *led.split(","))
 
     def _set(self, node_id, key, value):
@@ -2264,6 +2316,8 @@ class NodeManager:
                 if air is None or not self.hub_ok or not air.up(self.clock()):
                     return False
                 link = air
+            if not self._allows_led(link):
+                return False
             return link.send("IDENT", str(int(seconds)))
 
     def identity_update(self, node_id):
@@ -2426,7 +2480,8 @@ class NodeManager:
             self.last.pop(ticket["old"], None)
             self.left.pop(ticket["old"], None)
             entry = self._entry(node_id)
-            if entry.get("led") and self.links.get(node_id) is link and not link.closed and self.supported(node_id):
+            if entry.get("led") and self.links.get(node_id) is link and not link.closed and \
+                    self.supported(node_id) and self._allows_led(link):
                 link.send("LED", *entry["led"].split(","))
             self._key = None
             self._replan()

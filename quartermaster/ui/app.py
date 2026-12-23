@@ -469,6 +469,9 @@ class App:
         self._banner_held = None
         self._deaf = False
         self._finisher = None
+        self._scout_auto_worker = None
+        self._scout_auto_cancel = None
+        self._scout_auto_failed_at = None
         self.launcher = launcher_link if launcher_link is not None else launcher.Awake()
 
     @property
@@ -1059,6 +1062,184 @@ class App:
         worker = getattr(self, "_scout_link_worker", None)
         return self.cardputer and worker is not None and worker.is_alive()
 
+    def reserve_companion_top(self):
+        """Synchronize top-header ownership in the running session after handheld Companion enable."""
+        self.companion_top_reserved = True
+        cap = getattr(getattr(self, "_cap", None), "cap", None)
+        if cap is not None:
+            cap.reserved = True
+            cap.state = sx1262.ABSENT
+        top_usb = getattr(self, "top_usb", None)
+        if top_usb is not None:
+            top_usb.reserved = True
+
+    def cancel_scout_auto(self):
+        """Cancel any background top-connector auto-connect attempt and return its worker without blocking UI."""
+        cancel = getattr(self, "_scout_auto_cancel", None)
+        worker = getattr(self, "_scout_auto_worker", None)
+        if cancel is not None:
+            cancel.set()
+        return worker
+
+    SCOUT_BOOT_POWER_WAIT = 6.0
+    SCOUT_BOOT_POWER_POLL = 0.05
+    SCOUT_BOOT_POWER_SETTLE = 1.5
+    SCOUT_BOOT_ATTEMPTS = 4
+    SCOUT_BOOT_RETRY_DELAY = 0.5
+
+    def _scout_usb_same_board_connected(self, profile, known=None):
+        if not hasattr(self.nodes, "scout_usb_connected"):
+            return False
+        expected_id = profile.expected_factory_id
+        if expected_id is None:
+            entries = known if known is not None else (self.nodes.known() if hasattr(self.nodes, "known") else [])
+            saved_scouts = [node["id"] for node in entries
+                            if not node.get("wireless") and node.get("board") == "scout-c5"]
+            if len(saved_scouts) == 1:
+                expected_id = saved_scouts[0]
+        return expected_id is not None and self.nodes.scout_usb_connected(expected_id)
+
+    def _wait_scout_boot_power(self, rails, cancel, should_stop):
+        if rails is None:
+            return
+        target = Path(hardware.TOP_PORT_POWER)
+        rail_path = next((Path(item) for item in getattr(rails, "paths", ()) if Path(item) == target), None)
+        if rail_path is None:
+            return
+        switched_getter = getattr(rails, "switched_on_at", None)
+        cur_initial = power._word(rail_path)
+        switched_at = switched_getter(rail_path) if callable(switched_getter) else None
+        if cur_initial == "0":
+            gps_power = getattr(self.gps, "power", self.cfg.get("gps_power", True))
+            gps_mode = getattr(self.gps, "mode", self.cfg.get("gps_source", "auto"))
+            if not gps_power or gps_mode in ("off", "gpsd") or (
+                    isinstance(gps_mode, str) and ("ttyUSB" in gps_mode or "ttyACM" in gps_mode)):
+                return
+            deadline = time.monotonic() + self.SCOUT_BOOT_POWER_WAIT
+            powered_on = False
+            while not should_stop() and time.monotonic() < deadline:
+                cur = power._word(rail_path)
+                if cur is not None and cur.isdecimal() and int(cur) > 0:
+                    powered_on = True
+                    switched_at = (switched_getter(rail_path) if callable(switched_getter) else None) or time.monotonic()
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                cancel.wait(min(self.SCOUT_BOOT_POWER_POLL, remaining))
+            if not powered_on:
+                return
+        if switched_at is not None and not should_stop():
+            settle_left = (switched_at + self.SCOUT_BOOT_POWER_SETTLE) - time.monotonic()
+            if settle_left > 0:
+                cancel.wait(settle_left)
+
+    def auto_connect_scout(self, trigger="boot"):
+        """Silently connect an already-enabled top-connector Companion on boot or activity start."""
+        if not self.cardputer or not getattr(self.nodes, "allow_scout", False):
+            return False
+        if getattr(getattr(self, "top_board", None), "active", False):
+            return False
+        if self.scout_connecting() or self.flashing():
+            return False
+        worker = getattr(self, "_scout_auto_worker", None)
+        if worker is not None and worker.is_alive():
+            return False
+        from quartermaster.nodes.scout_companion import CompanionConnector, CompanionProfile
+        profile = getattr(self, "_scout_profile", None)
+        if type(profile) is not CompanionProfile or not profile.valid():
+            return False
+        known = self.nodes.known() if hasattr(self.nodes, "known") else []
+        enabled = self.cfg.get("scout_companion_enabled") is True or any(
+            not node.get("wireless") and node.get("board") == "scout-c5" for node in known)
+        if not enabled:
+            return False
+        from quartermaster.ui import scout_gpio
+        if scout_gpio.recovery_busy(self) or scout_gpio.recovery_required(self):
+            return False
+        if hasattr(self.nodes, "scout_top_connected") and self.nodes.scout_top_connected():
+            return False
+        if self._scout_usb_same_board_connected(profile, known):
+            return False
+        if trigger != "boot" and self._scout_auto_failed_at is not None and \
+                time.monotonic() - self._scout_auto_failed_at < 15.0:
+            return False
+
+        cancel = threading.Event()
+        rails = getattr(self.gps, "rails", None)
+        scan_band = self.cfg.get("scout_scan_band", "5")
+        max_attempts = max(1, int(self.SCOUT_BOOT_ATTEMPTS)) if trigger == "boot" else 1
+
+        def finish(node_id, cleaned):
+            if self._scout_auto_worker is thread:
+                self._scout_auto_worker = None
+                self._scout_auto_cancel = None
+            if cancel.is_set() or not self.running:
+                if node_id is not None and not cleaned and not self.scout_connecting():
+                    self.nodes.disconnect_scout()
+                return
+            if not node_id:
+                return
+            self._scout_auto_failed_at = None
+            info = self.nodes.node(node_id)
+            if self.cfg.get("scout_companion_enabled") is True and not info.get("configured") and not info.get("error"):
+                self.add_node(node_id, screens.nodes.saved_name(info))
+            self.dirty = True
+
+        def should_stop():
+            if cancel.is_set() or not self.running or self._scout_auto_worker is not thread:
+                return True
+            if getattr(getattr(self, "top_board", None), "active", False):
+                return True
+            if self.scout_connecting() or self.flashing():
+                return True
+            if scout_gpio.recovery_busy(self) or scout_gpio.recovery_required(self):
+                return True
+            if hasattr(self.nodes, "scout_top_connected") and self.nodes.scout_top_connected():
+                return True
+            return self._scout_usb_same_board_connected(profile)
+
+        def run():
+            node_id = None
+            cleaned = False
+            failed = False
+            try:
+                if trigger == "boot":
+                    self._wait_scout_boot_power(rails, cancel, should_stop)
+                for attempt in range(max_attempts):
+                    if should_stop():
+                        failed = False
+                        break
+                    connector = CompanionConnector(cardputer=True, enabled=True, profile=profile,
+                                                   cancelled=cancel.is_set, scan_band=scan_band,
+                                                   rails=rails, recovery=False)
+                    try:
+                        node_id = self.nodes.connect_scout(connector)
+                        failed = False
+                        break
+                    except Exception as exc:
+                        if isinstance(exc, ValueError) and "already connected on USB" in str(exc):
+                            failed = False
+                            break
+                        failed = True
+                        if attempt + 1 >= max_attempts or should_stop():
+                            break
+                        cancel.wait(self.SCOUT_BOOT_RETRY_DELAY)
+                if node_id is None and failed and not cancel.is_set() and self.running:
+                    self._scout_auto_failed_at = time.monotonic()
+            finally:
+                if node_id is not None and cancel.is_set() and self._scout_auto_worker is thread:
+                    self.nodes.disconnect_scout()
+                    cleaned = True
+                self.call_soon(lambda: finish(node_id, cleaned))
+
+        thread = threading.Thread(target=run, name="scout-auto-connect", daemon=True)
+        self._scout_auto_worker = thread
+        self._scout_auto_cancel = cancel
+        self._scout_gpio_workers = scout_gpio.active_checks(self) + [(thread, cancel)]
+        thread.start()
+        return True
+
     def flash_blocked(self):
         if self.scout_connecting():
             return ui_message("Wait for the Scout connection to finish")
@@ -1076,6 +1257,8 @@ class App:
         if blocked:
             return self.toast(ui_message("%s. Flashing restarts the board.") % blocked, AMBER, 4)
         node = self.nodes.node(target["node"]) if target["node"] else None
+        if node is not None and screens.nodes.companion_firmware(node):
+            return self.toast(ui_message("Experimental Scout link supports scan and hub controls only"), AMBER, 5)
         if node is not None and node.get("board") == "scout-c5":
             target = dict(target, profile=screens.node_profile(node), expected_chip="esp32c5")
         if target.get("profile") in flasher.SCOUT_PROFILES and not self.cardputer:
@@ -1153,6 +1336,9 @@ class App:
         if self.flashing():
             return self.toast(ui_message("Another board is being flashed"), AMBER)
         node = self.nodes.node(target["node"]) if target["node"] else None
+        if node is not None and screens.nodes.companion_firmware(node):
+            return self.toast(ui_message("Experimental Scout link supports scan and hub controls only"), AMBER, 5)
+        self.cancel_scout_auto()
         if node is not None and node.get("board") == "scout-c5" and (mode == "update" or
                                                                    target.get("profile") not in flasher.SCOUT_PROFILES):
             target = dict(target, profile=screens.node_profile(node), expected_chip="esp32c5")
@@ -1443,6 +1629,8 @@ class App:
         self.stale()
         self.home()
         self.push(screens.Wardrive(self))
+        if not lora_only:
+            self.auto_connect_scout("activity")
         if self.hw.stalled and not lora_only:
             label = self.hw.stalled[0]["label"]
             text = ui_message("%s is not starting. See Hardware") % label
@@ -1595,6 +1783,7 @@ class App:
             self.home()
             self.push(recon_screens.Recon())
         self.toast(ui_message("Recon started"), GREEN)
+        self.auto_connect_scout("activity")
 
     def start_fox(self, device):
         """Stop Recon and hunt one device from its list with every radio that can hear it."""
@@ -2085,6 +2274,7 @@ class App:
         self.top_usb.sync()
         self.hw.start()
         self.nodes.start()
+        self.auto_connect_scout("boot")
         self._finisher = threading.Thread(target=self.finish_last, daemon=True, name="finish-last")
         self._finisher.start()
         if self._intro is not None or isinstance(self.screen, screens.Splash):
