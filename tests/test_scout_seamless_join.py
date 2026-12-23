@@ -726,6 +726,69 @@ def test_cold_boot_auto_connect_waits_for_rail_power_settles_and_retries_until_c
     _wait_thread(worker, app, timeout=0.5)
     assert time.monotonic() - t_cancel_start < 0.5
 
+    # Unpowered ext_5v_out == 0 with GPS power disabled or wait timeout short-circuits with 0 connect attempts.
+    assert rail_file.read_text().strip() == "0"
+    app.gps.power = False
+    t_off = time.monotonic()
+    assert app.auto_connect_scout("boot") is True
+    _wait_thread(app._scout_auto_worker, app, timeout=0.5)
+    assert time.monotonic() - t_off < 0.3
+
+    app.gps.power = True
+    monkeypatch.setattr(app, "SCOUT_BOOT_POWER_WAIT", 0.05)
+    t_timeout = time.monotonic()
+    assert app.auto_connect_scout("boot") is True
+    _wait_thread(app._scout_auto_worker, app, timeout=0.5)
+    assert time.monotonic() - t_timeout < 0.4
+
+
+def test_scout_link_preempts_finished_auto_connect_before_finish_runs_and_surfaces_usb_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(hardware, "_marks", {})
+    monkeypatch.setattr(hardware, "_held", {})
+    app, _ = app_with_nodes(tmp_path)
+    app._scout_profile = scout_companion.CompanionProfile(accepted=True)
+    app.cfg["scout_companion_enabled"] = True
+
+    def ok_connect(connector):
+        transport = _FakeCompanionTransport(ONE)
+        real = _real_connector(
+            transport, cardputer=True, enabled=True, profile=connector.profile, scan_band=connector.scan_band
+        )
+        return app.nodes._connect_scout(real)
+
+    monkeypatch.setattr(app.nodes, "connect_scout", ok_connect)
+    assert app.auto_connect_scout("boot") is True
+    worker = app._scout_auto_worker
+    worker.join(2.0)
+    assert not worker.is_alive() and app.nodes.scout_top_connected() is True
+
+    # Before app.step(0) runs auto.finish(), user opens ScoutLink and presses ENTER.
+    app.push(scout_link.ScoutLink())
+    page = app.screen
+    press(app, "ENTER")
+    settle(app, page)
+    assert app.nodes.scout_top_connected() is True
+    assert list(app.nodes.links) == [ONE]
+    assert page.error == ""
+
+    # Duplicate USB error message is preserved cleanly on ScoutLink instead of being masked.
+    app.nodes.disconnect_scout()
+    monkeypatch.setattr(
+        app.nodes, "connect_scout",
+        lambda _c: (_ for _ in ()).throw(ValueError("This node is already connected on USB")),
+    )
+    app.push(scout_link.ScoutLink())
+    page2 = app.screen
+    press(app, "ENTER")
+    settle(app, page2)
+    assert page2.error == "This node is already connected on USB"
+
+    # Pending non-standard top_board in cfg blocks same-session enable and auto-connect.
+    app.cfg["top_board"] = "palpack"
+    assert app.auto_connect_scout("boot") is False
+    app._scout_profile = None
+    assert scout_gpio.companion_ready_to_enable(app) is False
+
 
 def test_scout_cap_doc_reflects_v041_and_dual_rail_evidence():
     text = (os.path.dirname(os.path.dirname(__file__)) + "/docs/Scout-Cap.md")

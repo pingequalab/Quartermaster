@@ -471,6 +471,7 @@ class App:
         self._finisher = None
         self._scout_auto_worker = None
         self._scout_auto_cancel = None
+        self._scout_auto_connected = False
         self._scout_auto_failed_at = None
         self.launcher = launcher_link if launcher_link is not None else launcher.Awake()
 
@@ -1073,12 +1074,16 @@ class App:
         if top_usb is not None:
             top_usb.reserved = True
 
-    def cancel_scout_auto(self):
+    def cancel_scout_auto(self, *, disconnect_stale=False):
         """Cancel any background top-connector auto-connect attempt and return its worker without blocking UI."""
         cancel = getattr(self, "_scout_auto_cancel", None)
         worker = getattr(self, "_scout_auto_worker", None)
         if cancel is not None:
             cancel.set()
+        if disconnect_stale and getattr(self, "_scout_auto_connected", False) and (
+                worker is None or not worker.is_alive()):
+            self._scout_auto_connected = False
+            self.nodes.disconnect_scout()
         return worker
 
     SCOUT_BOOT_POWER_WAIT = 6.0
@@ -1101,11 +1106,11 @@ class App:
 
     def _wait_scout_boot_power(self, rails, cancel, should_stop):
         if rails is None:
-            return
+            return True
         target = Path(hardware.TOP_PORT_POWER)
         rail_path = next((Path(item) for item in getattr(rails, "paths", ()) if Path(item) == target), None)
         if rail_path is None:
-            return
+            return True
         switched_getter = getattr(rails, "switched_on_at", None)
         cur_initial = power._word(rail_path)
         switched_at = switched_getter(rail_path) if callable(switched_getter) else None
@@ -1114,7 +1119,7 @@ class App:
             gps_mode = getattr(self.gps, "mode", self.cfg.get("gps_source", "auto"))
             if not gps_power or gps_mode in ("off", "gpsd") or (
                     isinstance(gps_mode, str) and ("ttyUSB" in gps_mode or "ttyACM" in gps_mode)):
-                return
+                return False
             deadline = time.monotonic() + self.SCOUT_BOOT_POWER_WAIT
             powered_on = False
             while not should_stop() and time.monotonic() < deadline:
@@ -1128,17 +1133,22 @@ class App:
                     break
                 cancel.wait(min(self.SCOUT_BOOT_POWER_POLL, remaining))
             if not powered_on:
-                return
-        if switched_at is not None and not should_stop():
-            settle_left = (switched_at + self.SCOUT_BOOT_POWER_SETTLE) - time.monotonic()
-            if settle_left > 0:
-                cancel.wait(settle_left)
+                return False
+        if switched_at is not None:
+            settle_deadline = switched_at + self.SCOUT_BOOT_POWER_SETTLE
+            while not should_stop():
+                settle_left = settle_deadline - time.monotonic()
+                if settle_left <= 0:
+                    break
+                cancel.wait(min(self.SCOUT_BOOT_POWER_POLL, settle_left))
+        return not should_stop()
 
     def auto_connect_scout(self, trigger="boot"):
         """Silently connect an already-enabled top-connector Companion on boot or activity start."""
         if not self.cardputer or not getattr(self.nodes, "allow_scout", False):
             return False
-        if getattr(getattr(self, "top_board", None), "active", False):
+        if getattr(getattr(self, "top_board", None), "active", False) or \
+                self.cfg.get("top_board", "standard") != "standard":
             return False
         if self.scout_connecting() or self.flashing():
             return False
@@ -1174,12 +1184,15 @@ class App:
             if self._scout_auto_worker is thread:
                 self._scout_auto_worker = None
                 self._scout_auto_cancel = None
+            pending = self._scout_auto_connected
             if cancel.is_set() or not self.running:
-                if node_id is not None and not cleaned and not self.scout_connecting():
+                if pending and node_id is not None and not cleaned and not self.scout_connecting():
+                    self._scout_auto_connected = False
                     self.nodes.disconnect_scout()
                 return
-            if not node_id:
+            if not node_id or not pending:
                 return
+            self._scout_auto_connected = False
             self._scout_auto_failed_at = None
             info = self.nodes.node(node_id)
             if self.cfg.get("scout_companion_enabled") is True and not info.get("configured") and not info.get("error"):
@@ -1189,7 +1202,8 @@ class App:
         def should_stop():
             if cancel.is_set() or not self.running or self._scout_auto_worker is not thread:
                 return True
-            if getattr(getattr(self, "top_board", None), "active", False):
+            if getattr(getattr(self, "top_board", None), "active", False) or \
+                    self.cfg.get("top_board", "standard") != "standard":
                 return True
             if self.scout_connecting() or self.flashing():
                 return True
@@ -1204,8 +1218,8 @@ class App:
             cleaned = False
             failed = False
             try:
-                if trigger == "boot":
-                    self._wait_scout_boot_power(rails, cancel, should_stop)
+                if trigger == "boot" and not self._wait_scout_boot_power(rails, cancel, should_stop):
+                    return
                 for attempt in range(max_attempts):
                     if should_stop():
                         failed = False
@@ -1215,6 +1229,8 @@ class App:
                                                    rails=rails, recovery=False)
                     try:
                         node_id = self.nodes.connect_scout(connector)
+                        if node_id is not None:
+                            self._scout_auto_connected = True
                         failed = False
                         break
                     except Exception as exc:
@@ -1229,6 +1245,7 @@ class App:
                     self._scout_auto_failed_at = time.monotonic()
             finally:
                 if node_id is not None and cancel.is_set() and self._scout_auto_worker is thread:
+                    self._scout_auto_connected = False
                     self.nodes.disconnect_scout()
                     cleaned = True
                 self.call_soon(lambda: finish(node_id, cleaned))

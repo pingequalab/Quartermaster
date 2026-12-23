@@ -182,7 +182,8 @@ def companion_host_status(app):
 
 def companion_ready_to_enable(app):
     """True when BCM7 is released on CardputerZero, no top_board owns the header, and Companion is not yet enabled."""
-    if getattr(getattr(app, "top_board", None), "active", False):
+    if getattr(getattr(app, "top_board", None), "active", False) or \
+            app.cfg.get("top_board", "standard") != "standard":
         return False
     return supported(app) and getattr(app, "_scout_profile", None) is None and companion_host_status(app)[0] is True
 
@@ -543,6 +544,7 @@ class ScoutGPIO(Screen):
             c.text((10, y), label, font("ui", 10), MUTED)
             c.text((89, y), value, font("bold", 10), color, width=W - 99)
         reason = blocked(app, self.worker)
+        setup_reason = ""
         if self.worker:
             detail = ui_message("Reading factory status. GPS keeps running.")
         elif reason:
@@ -560,5 +562,5 @@ class ScoutGPIO(Screen):
                 detail = ui_message("Press OK to check the seated Scout.")
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:2]):
             c.text((10, TOP + 92 + index * 12), line, font("ui", 9),
-                   AMBER if self.error or reason or (self.checked_at is None and companion_setup_reason(app)) else MUTED)
+                   AMBER if self.error or reason or setup_reason else MUTED)
         c.text((10, TOP + 117), ui_message("Factory firmware: hub unavailable."), font("ui", 9), GOLD)

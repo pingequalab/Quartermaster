@@ -90,7 +90,7 @@ class ScoutLink(Screen):
         self.error = ""
         self.recovering = recovery
         enabling = getattr(app, "_scout_profile", None) is None and scout_gpio.companion_ready_to_enable(app)
-        prev_auto = app.cancel_scout_auto() if hasattr(app, "cancel_scout_auto") else None
+        prev_auto = app.cancel_scout_auto(disconnect_stale=True) if hasattr(app, "cancel_scout_auto") else None
         active_profile = CompanionProfile(accepted=True, require_obsclock=True) if enabling else app._scout_profile
         connector_type = CompanionConnector if type(active_profile) is CompanionProfile else ScoutConnector
         connector = connector_type(cardputer=True, enabled=True, profile=active_profile,
@@ -143,12 +143,18 @@ class ScoutLink(Screen):
                     prev_auto.join(5.0)
                     if prev_auto.is_alive():
                         raise OSError("Finishing the previous Scout check")
+                if getattr(app, "_scout_auto_connected", False) or (
+                        hasattr(app.nodes, "scout_top_connected") and app.nodes.scout_top_connected()):
+                    app._scout_auto_connected = False
+                    app.nodes.disconnect_scout()
                 if self.cancel.is_set():
                     error = "Scout connection was cancelled"
                     return
                 node_id = app.nodes.connect_scout(connector)
-            except Exception:
-                error = connector.error or ui_message("Could not connect the Scout C5; GPS is unchanged")
+            except Exception as exc:
+                explicit = str(exc) if str(exc) in ("Finishing the previous Scout check",
+                                                    "This node is already connected on USB") else ""
+                error = connector.error or explicit or ui_message("Could not connect the Scout C5; GPS is unchanged")
             finally:
                 if self.cancel.is_set():
                     app.nodes.disconnect_scout()
