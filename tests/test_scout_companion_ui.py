@@ -105,7 +105,7 @@ def test_companion_reuses_saved_scout_identity_without_a_duplicate_entry(tmp_pat
 
 def live_node(app):
     node = app.nodes.node(ONE)
-    node.update(connected=True, configured=True, board="scout-c5", firmware="0.4.0-rc",
+    node.update(connected=True, configured=True, board="scout-c5", firmware="0.4.1",
                 transport=scout_companion.TRANSPORT,
                 capabilities=["wifi24", "wifi5", "compat", "noled", "espnow", "hub", "ble"],
                 transport_status={"sampled_at": time.monotonic(), "queued": 3, "received": 456,

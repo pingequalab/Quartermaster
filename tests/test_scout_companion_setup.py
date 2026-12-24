@@ -2,11 +2,13 @@
 
 import json
 import os
+import shutil
 import sys
 from types import SimpleNamespace
 
 import pytest
 
+from quartermaster.nodes import scout_companion_transport as transport_mod
 from tools import scout_companion_setup as companion
 
 
@@ -121,3 +123,40 @@ def test_revoke_remains_available_when_host_transport_is_unavailable(host, monke
     monkeypatch.setitem(sys.modules, "quartermaster.nodes.scout_companion_transport",
                         SimpleNamespace(preflight=unavailable))
     assert companion.revoke(host)["approved"] is False
+
+
+@pytest.mark.skipif(not shutil.which("cc"), reason="C compiler is needed for worker build tests")
+def test_build_and_remove_worker_lifecycle_and_tamper_protection(host, monkeypatch):
+    monkeypatch.setitem(sys.modules, "quartermaster.nodes.scout_companion_transport", transport_mod)
+    monkeypatch.setattr(transport_mod, "preflight", lambda **kwargs: {"ready": True})
+    before = snapshot(host)
+    built = companion.build_worker(host)
+    assert built["native_worker_ready"] is True and len(built["binary_sha256"]) == 64
+    assert companion.check(host)["native_worker_ready"] is True
+    # Repeating build on unchanged sources leaves artifacts intact.
+    assert companion.build_worker(host)["binary_sha256"] == built["binary_sha256"]
+
+    # Tampered receipt (including malformed JSON) or binary is retained for review and refused by remove_worker.
+    receipt = host.at("/" + transport_mod.NATIVE_WORKER_RECEIPT)
+    saved_receipt = receipt.read_bytes()
+    receipt.write_bytes(b"{broken-json")
+    receipt.chmod(0o644)
+    with pytest.raises(setup.SetupError, match="retained for review"):
+        companion.remove_worker(host)
+    receipt.write_bytes(saved_receipt)
+    receipt.chmod(0o644)
+
+    binary = host.at("/" + transport_mod.NATIVE_WORKER_BIN)
+    saved = binary.read_bytes()
+    binary.write_bytes(saved + b"x")
+    binary.chmod(0o755)
+    with pytest.raises(setup.SetupError, match="retained for review"):
+        companion.remove_worker(host)
+    binary.write_bytes(saved)
+    binary.chmod(0o755)
+
+    removed = companion.remove_worker(host)
+    assert removed["native_worker_ready"] is False
+    assert not binary.exists()
+    assert not host.at("/" + transport_mod.NATIVE_WORKER_RECEIPT).exists()
+    assert all(snapshot(host)[key] == value for key, value in before.items())

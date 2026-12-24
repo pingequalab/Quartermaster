@@ -36,7 +36,8 @@ def test_exact_marker_is_accepted_without_opening_any_device(installed):
 
 
 @pytest.mark.parametrize("fields", [{"schema": True}, {"profile": "cm0-rpi-fw-uart-38400-v1"},
-                                   {"firmware": "0.4.0-rc3"}, {"source_commit": "unreviewed"}, {"extra": 1}])
+                                   {"firmware": "0.4.0-rc"}, {"firmware": "0.4.0-rc3"},
+                                   {"source_commit": "unreviewed"}, {"extra": 1}])
 def test_profile_edits_and_unknown_versions_are_refused(installed, fields):
     root, marker = installed
     marker.write_text(json.dumps(dict(profile.PROFILE, **fields)))
@@ -85,7 +86,7 @@ def test_only_cardputer_can_construct_approved_runtime_profile(installed, monkey
     monkeypatch.setitem(sys.modules, "quartermaster.nodes.scout_companion",
                         SimpleNamespace(CompanionProfile=lambda **kwargs: kwargs))
     assert profile.approved(cardputer=True, root=root, owner=os.getuid()) == {
-        "firmware": "0.4.0-rc", "accepted": True}
+        "firmware": "0.4.1", "accepted": True}
     assert profile.approved(cardputer=False, root=root, owner=os.getuid()) is None
     assert profile.approved(cardputer=1, root=root, owner=os.getuid()) is None
     assert profile.approved(cardputer=True, root=root, owner=True) is None
