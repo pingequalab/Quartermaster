@@ -16,9 +16,11 @@ import math
 import os
 from pathlib import Path
 import queue
+import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -31,6 +33,8 @@ PORT = "/run/quartermaster/scout-companion"
 NATIVE_WORKER_DIR = "var/lib/quartermaster/scout-companion"
 NATIVE_WORKER_BIN = NATIVE_WORKER_DIR + "/sync2w-worker"
 NATIVE_WORKER_RECEIPT = NATIVE_WORKER_DIR + "/worker.json"
+NATIVE_WORKER_CFLAGS = ("-O2", "-Wall", "-Wextra", "-Werror")
+NATIVE_WORKER_SELF_TEST_BANNER = "SELF-TEST PASS"
 MAX_RECORDS = 64
 MAX_MESSAGE = 4096
 WORKER_TIMEOUT = 8.0
@@ -437,6 +441,63 @@ def native_worker_sources(vendor_dir=None):
         "worker_source": worker_source,
         "engine_source_sha256": hashlib.sha256(engine_bytes).hexdigest(),
         "worker_source_sha256": hashlib.sha256(worker_bytes).hexdigest(),
+    }
+
+
+def compile_native_worker(output_path=None, *, compiler="cc", vendor_dir=None,
+                          extra_cflags=(), compile_timeout=60, self_test_timeout=15):
+    """Compile and self-test the constrained SYNC-2W v4 C worker without root side effects."""
+    cc_path = shutil.which(compiler) if type(compiler) is str and compiler else None
+    if cc_path is None:
+        raise ValueError(f"C compiler is unavailable: {compiler}")
+    if isinstance(extra_cflags, (str, bytes)):
+        raise ValueError("Extra compiler flags must be a sequence of non-empty strings")
+    extra = tuple(extra_cflags)
+    if any(type(flag) is not str or not flag for flag in extra):
+        raise ValueError("Extra compiler flags must be non-empty strings")
+    cflags = NATIVE_WORKER_CFLAGS + extra
+    sources = native_worker_sources(vendor_dir)
+
+    def _compile_to(target):
+        compile_cmd = [cc_path, *cflags, "-I", str(sources["vendor_dir"]),
+                       str(sources["worker_source"]), "-o", str(target)]
+        compiled = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=compile_timeout)
+        if compiled.returncode != 0:
+            detail = compiled.stderr.strip() or compiled.stdout.strip() or "compiler error"
+            raise ValueError("Native worker build failed: " + detail)
+        tested = subprocess.run([str(target), "--self-test"], capture_output=True, text=True,
+                                timeout=self_test_timeout)
+        if tested.returncode != 0 or NATIVE_WORKER_SELF_TEST_BANNER not in tested.stdout:
+            detail = tested.stderr.strip() or tested.stdout.strip() or f"exit {tested.returncode}"
+            raise ValueError("Native worker self-test failed: " + detail)
+        return target.read_bytes(), tested.stdout.strip()
+
+    persistent_target = None
+    if output_path is None:
+        with tempfile.TemporaryDirectory(prefix="qm-sync2w-build-") as temp_dir:
+            binary_bytes, self_test_stdout = _compile_to((Path(temp_dir) / "sync2w-worker").resolve())
+    else:
+        persistent_target = Path(output_path).resolve()
+        persistent_target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            binary_bytes, self_test_stdout = _compile_to(persistent_target)
+        except Exception:
+            persistent_target.unlink(missing_ok=True)
+            raise
+
+    rechecked = native_worker_sources(vendor_dir)
+    if (rechecked["engine_source_sha256"] != sources["engine_source_sha256"] or
+            rechecked["worker_source_sha256"] != sources["worker_source_sha256"]):
+        if persistent_target is not None:
+            persistent_target.unlink(missing_ok=True)
+        raise ValueError("Worker sources changed during compilation")
+    return {
+        "compiler": cc_path,
+        "cflags": cflags,
+        "sources": sources,
+        "binary_bytes": binary_bytes,
+        "binary_sha256": hashlib.sha256(binary_bytes).hexdigest(),
+        "self_test_stdout": self_test_stdout,
     }
 
 

@@ -66,6 +66,24 @@ jobs:
           path: build/quartermaster-pi_*.deb
           if-no-files-found: error
 
+  companion-worker:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Companion native worker (x86_64, GCC)
+            runner: ubuntu-24.04
+          - name: Companion native worker (ARM64, GCC)
+            runner: ubuntu-24.04-arm
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Compiler version
+        run: gcc --version
+      - name: Verify constrained SYNC-2W v4 C worker
+        run: python3 tools/check_scout_companion_worker.py --compiler gcc --require-nm
+
   r36max:
     name: R36MAX Ports ZIP (Python 3.14, ARM64)
     runs-on: ubuntu-24.04-arm

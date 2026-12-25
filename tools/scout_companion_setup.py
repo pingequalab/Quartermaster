@@ -12,10 +12,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
 
 if __package__:
     from . import scout_gpio_setup as setup
@@ -109,29 +107,17 @@ def build_worker(paths, *, compiler="cc", vendor_dir=None):
     """Compile, self-test and publish the constrained root-owned C SYNC-2W v4 worker."""
     from quartermaster.nodes import scout_companion_transport as transport_mod
     setup.check_idle(paths)
-    cc_path = shutil.which(compiler)
-    setup.require(cc_path is not None, f"C compiler is unavailable: {compiler}")
-    sources = transport_mod.native_worker_sources(vendor_dir)
-    with tempfile.TemporaryDirectory(prefix="qm-sync2w-build-") as temp_dir:
-        built_path = Path(temp_dir) / "sync2w-worker"
-        compile_cmd = [cc_path, "-O2", "-Wall", "-Wextra", "-Werror",
-                       "-I", str(sources["vendor_dir"]), str(sources["worker_source"]), "-o", str(built_path)]
-        compiled = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=60)
-        setup.require(compiled.returncode == 0,
-                      "Native worker build failed: " + (compiled.stderr.strip() or "compiler error"))
-        tested = subprocess.run([str(built_path), "--self-test"], capture_output=True, text=True, timeout=15)
-        setup.require(tested.returncode == 0 and "SELF-TEST PASS" in tested.stdout,
-                      "Native worker self-test failed")
-        binary_bytes = built_path.read_bytes()
-    rechecked = transport_mod.native_worker_sources(vendor_dir)
-    setup.require(rechecked["engine_source_sha256"] == sources["engine_source_sha256"] and
-                  rechecked["worker_source_sha256"] == sources["worker_source_sha256"],
-                  "Worker sources changed during compilation")
+    try:
+        built = transport_mod.compile_native_worker(compiler=compiler, vendor_dir=vendor_dir)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise setup.SetupError(str(exc)) from exc
+    sources = built["sources"]
+    binary_bytes = built["binary_bytes"]
     receipt_obj = {
         "schema": 1,
         "engine_source_sha256": sources["engine_source_sha256"],
         "worker_source_sha256": sources["worker_source_sha256"],
-        "binary_sha256": hashlib.sha256(binary_bytes).hexdigest(),
+        "binary_sha256": built["binary_sha256"],
     }
     receipt_bytes = setup.encoded(receipt_obj)
     worker_dir = paths.at("/" + transport_mod.NATIVE_WORKER_DIR)
